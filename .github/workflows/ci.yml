@@ -1,0 +1,42 @@
+name: CI
+
+on:
+  push:
+    branches: ["**"]
+  pull_request:
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+
+      - run: npm ci
+      - run: npm run build
+      - run: npm run typecheck
+      - run: npm test
+
+      # Nothing should ever reach the server as an image that has not been
+      # built at least once here first.
+      - name: Build container image
+        run: docker build -t barcode-relay:ci .
+
+      - name: Smoke test the image
+        run: |
+          docker run -d --name relay -p 3000:3000 \
+            -e PUBLIC_ORIGIN=http://localhost:3000 barcode-relay:ci
+          for i in $(seq 1 30); do
+            if curl -fsS http://localhost:3000/healthz > /dev/null; then break; fi
+            sleep 1
+          done
+          curl -fsS http://localhost:3000/healthz
+          curl -fsS -o /dev/null http://localhost:3000/
+          curl -fsS -o /dev/null http://localhost:3000/p/
+          curl -fsS -X POST http://localhost:3000/api/session > /dev/null
+          docker logs relay
+          docker rm -f relay

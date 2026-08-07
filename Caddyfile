@@ -1,0 +1,34 @@
+{$SITE_ADDRESS} {
+	encode gzip
+
+	# WebSocket upgrades pass through untouched. The idle timeout here must stay
+	# comfortably above the relay's 25s heartbeat, or sessions die mid-setup with
+	# no visible cause.
+	reverse_proxy relay:3000 {
+		transport http {
+			read_timeout 300s
+			write_timeout 300s
+		}
+	}
+
+	header {
+		Strict-Transport-Security "max-age=31536000; includeSubDomains"
+		X-Robots-Tag "noindex, nofollow, noarchive"
+		-Server
+	}
+
+	# Never log request URLs. A pairing URL's secret lives in the fragment and so
+	# never reaches the server, but this keeps session ids out of access logs too
+	# and removes a whole class of future mistake.
+	log {
+		output stderr
+		format filter {
+			wrap console
+			fields {
+				request>uri delete
+				request>headers delete
+				request>remote_ip delete
+			}
+		}
+	}
+}

@@ -23,7 +23,39 @@ is left behind.
 | [Security and privacy](docs/security.md) | Threat model, logging rules, data handling |
 | [UI specification](docs/ui-spec.md) | Receiver and scanner states, copy, failure modes |
 | [Scope and roadmap](docs/roadmap.md) | MVP scope, phases, what is deliberately excluded |
+| [Operations runbook](docs/operations.md) | Deploy, roll back, read logs, troubleshoot |
+
+## Layout
+
+```
+packages/protocol/     shared message types, limits, pairing URLs, WS client
+packages/relay/        Fastify + ws server; sessions live in memory only
+packages/receiver/     the page opened on the computer
+packages/scanner-web/  the phone-side scanner
+```
+
+## Development
+
+```bash
+npm ci
+npm run build          # protocol, both front-ends, then the relay
+npm test               # relay unit + integration tests
+npm run typecheck
+
+npm start              # serves receiver at / and scanner at /p/ on :3000
+```
+
+Open `http://localhost:3000` on the computer. The phone needs HTTPS for camera
+access, so for real device testing point a tunnel at port 3000 and set
+`PUBLIC_ORIGIN` to the tunnel's HTTPS URL — pairing URLs are built from it.
+
+## Deployment
+
+`docker compose up -d --build` behind Caddy, driven by `./deploy.sh`, which rolls
+back automatically if the new build does not come up healthy. See the
+[operations runbook](docs/operations.md).
 
 ## Status
 
-Pre-implementation. Documentation only.
+Phase 0 complete: relay, web receiver and phone web scanner, working end to end.
+Native Android is Phase 1.

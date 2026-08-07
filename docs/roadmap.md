@@ -1,0 +1,94 @@
+# Scope and Roadmap
+
+## Phase 0 — prove the workflow
+
+End-to-end, both sides on the web. The goal is a working product in front of a real
+technician as fast as possible, not a finished one.
+
+**Relay**
+- Create sessions
+- Authenticate pairing and reconnect tokens
+- Maintain in-memory WebSocket rooms
+- Relay scans with acks
+- Handle reconnects on both sides
+- Expire idle and absolute-lifetime sessions
+- Enforce the caps in [protocol.md](protocol.md#limits)
+- Persist nothing
+
+**Receiver**
+- Create session on load, render pairing QR
+- WebSocket connection with reconnect
+- Connection status
+- Latest scan, prominent and auto-selected
+- Copy, Clear, Copy & clear
+- Backgrounded-tab signalling (title, favicon) and copy-on-focus-regain
+- Last five scans, in memory
+- End session, Pair another phone
+
+**Phone scanner (web)**
+- Open from the pairing URL, join the session
+- Camera scanning via `BarcodeDetector` with `zxing-wasm` fallback
+- Auto-send on decode
+- Haptic and visual success, gated on `scan_ack`
+- Duplicate suppression
+- Reconnect, leave session
+
+That is the whole of version one.
+
+## Phase 1 — native Android
+
+Justified once the workflow has proven itself with real users.
+
+- Kotlin, Jetpack Compose, CameraX + ML Kit
+- Intent filter on the pairing URL, so the same QR serves app and web users
+- Faster cold start; camera ready on launch
+- Better low-light and small-barcode decoding
+- Reliable haptics, flashlight toggle
+- Persistent preferences: sound, vibration, auto-send, flashlight, enabled formats — but
+  never sessions or scan content
+
+## Explicitly out of scope
+
+Not for the MVP, and each one would pull the product away from its single job:
+
+user accounts · permanent paired computers · cloud scan history · inventory management ·
+desktop applications · browser extensions · OCR · image transfer · file transfer ·
+clipboard synchronisation · device management · plugin systems · teams · analytics
+dashboards · subscriptions · custom automation · public API
+
+Two of these deserve a permanent rather than temporary ban. **Clipboard synchronisation**
+and **auto-typing** would remove the human read-before-paste step that is the main
+mitigation against the injection threat in [security.md](security.md#threat-model). They
+are not "later" features; they are features this product should not have.
+
+## Future extensions, if the core proves useful
+
+**OCR** — capture text with no barcode: serial numbers, Wi-Fi passwords, printed keys.
+The user selects the detected text and sends it. This is the most-requested-shaped
+feature and the most likely genuine expansion.
+
+**Multi-line capture** — grab several fields at once and show them as labelled values in
+the browser (Serial, Product key, …).
+
+**Scan transformations** — optional, explicit rules to strip spaces, remove line breaks,
+uppercase, or remove hyphens. Always opt-in and always visible, because silently altering
+a product key is worse than not offering the feature.
+
+**Persistent technician mode** — the app remembers preferences while sessions stay
+temporary. Still no account.
+
+## Open decisions
+
+**Name.** Recommendation: do not brand it. The URL is the product and it has to be typed
+on an unfamiliar keyboard, so `scanner.vardir.no` beats ScanBridge, ScanDrop, CodeRelay,
+and the rest. If a standalone identity is wanted later, the description stays the same:
+*scan codes on your phone and send them instantly to any computer*.
+
+**Session extension on activity.** Currently specified as idle timeout plus a hard
+60-minute ceiling. Whether a long setup session should be extendable past the ceiling is
+worth deciding with real usage rather than in advance.
+
+**Device labels.** Sending a device model as a connection label is a small privacy cost
+for a real confidence gain ("Pixel 9 • connected" confirms it is *your* phone). Currently
+optional and scanner-supplied. Worth revisiting once the injection risk has been observed
+in practice rather than reasoned about.

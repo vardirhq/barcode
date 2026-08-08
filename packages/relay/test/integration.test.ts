@@ -135,6 +135,30 @@ describe("HTTP surface", () => {
     assert.ok(body.pairUrl.includes("#"));
   });
 
+  it("creates a session when the caller sends a JSON content-type and no body", async () => {
+    // Exactly what the receiver's fetch put on the wire. Fastify's default parser
+    // rejects it with FST_ERR_CTP_EMPTY_JSON_BODY before the route runs, so every
+    // session the receiver tried to create failed with a 400 — while a request
+    // without the header succeeded, which is why it went unnoticed.
+    const response = await fetch(`${origin}/api/session`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+    });
+    assert.equal(response.status, 200);
+    const body = (await response.json()) as CreateSessionResponse;
+    assert.ok(body.sessionId);
+    assert.ok(body.pairUrl.includes("#"));
+  });
+
+  it("still rejects a malformed JSON body", async () => {
+    const response = await fetch(`${origin}/api/session`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: "{not json",
+    });
+    assert.equal(response.status, 400);
+  });
+
   it("disallows indexing via robots.txt", async () => {
     const response = await fetch(`${origin}/robots.txt`);
     assert.match(await response.text(), /Disallow: \/,?/);

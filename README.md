@@ -4,7 +4,8 @@
 
 A temporary phone-to-PC barcode scanner. Open a website on any computer, pair your phone
 by scanning a QR code, then scan a barcode — the value appears in the browser, ready to
-copy.
+copy. For labels with no barcode on them, the phone can read the printed text instead;
+you tap the line you want and that exact line is what gets sent.
 
 Built for retail and technical support, where a technician setting up a customer's
 machine needs to enter product keys, activation codes, serial numbers, or Wi-Fi
@@ -56,5 +57,5 @@ back automatically if the new build does not come up healthy. See the
 
 ## Status
 
-Phase 0 complete: relay, web receiver and phone web scanner, working end to end.
-Native Android is Phase 1.
+Phase 0 complete: relay, web receiver and phone web scanner, working end to end, plus
+on-device text capture for labels with no barcode. Native Android is Phase 1.

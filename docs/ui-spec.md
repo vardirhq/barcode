@@ -279,12 +279,75 @@ decoration on a state the text states outright, never the only cue.
 
 Once a value is on screen it owns the bottom panel and the aiming hint gives way to it.
 
+## Capture modes
+
+A quiet segmented control sits at the top of the bottom panel: **Codes** and **Text**.
+Codes is the default and never has to be chosen. It does not wear the accent — that is
+spent on the pairing affordance and on the value the technician came for, and a mode
+switch is neither.
+
+Text capture is for a label with no barcode on it. It is a different interaction, not the
+same loop with a different engine, because a decode is exact and a transcription is a
+reading. So the sweep stops — the decoder genuinely is not sampling — and nothing happens
+until the user acts.
+
+```
+  ┌─────────────────────────┐
+  │  ● Computer connected   3 scans │
+  ├─────────────────────────┤
+  │       ┌         ┐       │
+  │    [ frozen frame ]     │
+  │       └         ┘       │
+  ├─────────────────────────┤
+  │      [ Codes | Text ]   │
+  │                         │
+  │  TAP THE VALUE TO SEND  │
+  │  ┌───────────────────┐  │
+  │  │ XXXXX-XXXXX-XXXXX 94% │
+  │  │ S/N 4820193X      88% │
+  │  └───────────────────┘  │
+  │      [ Capture again ]  │
+  └─────────────────────────┘
+```
+
+The states, in order:
+
+1. **Ready** — `Fill the frame with the printed text, then capture`, with one primary
+   **Capture text** button.
+2. **Reading** — the preview freezes on the captured frame, so what the engine read and
+   what the user is looking at are the same picture.
+3. **Candidates** — every line the engine found, monospace, in reading order, each one a
+   tap target. The engine's own confidence is shown where it reports one. Below 80 it
+   turns amber and gains the word `check`, because that number is a real signal:
+   measured on rendered keys and serials, lines read correctly scored 77–96 and every
+   misread line scored 56 or less.
+
+   It flags, it never filters or reorders. A long random product key is both the string
+   the engine is least sure of and the one the technician most needs, so hiding it would
+   defeat the feature. Amber, never green — green means delivered and nothing else.
+4. **Nothing found** — `No text found. Move closer, hold steady, and try again.`
+5. **Preparing** — the first use on a browser without native text detection downloads an
+   engine, with a percentage. Honest about the wait rather than a spinner over nothing.
+
+**Tapping a line is the send.** There is no separate Send button in the default path and
+no edit field: what is on screen is byte-for-byte what goes over the wire. `Confirm
+before sending` applies here as it does to codes.
+
+Delivery feedback is identical to a barcode scan, including the green flash gated on
+`scan_ack`. The candidate list stays up afterwards, so a mis-tap is one tap to correct.
+
+If text capture cannot start at all, it says so plainly and offers **Try again**. It is
+the fallback mode; a dead end in it must never look like the scanner itself has broken.
+
 ## Duplicate protection
 
 Barcode libraries fire repeatedly while the camera stays pointed at a code. After a
 successful scan, ignore the same value for 1.5 seconds, or until the code leaves the
 frame — whichever comes first. Feedback must make it obvious the scan was accepted, so the
 user does not re-aim thinking it failed.
+
+This does not apply to text capture. There is no camera firing repeatedly there — a tap
+is a deliberate act, so tapping the same line twice is a deliberate resend.
 
 ## Content categories
 
@@ -299,6 +362,10 @@ Recognition improves the phone's display only. The raw decode is always what get
 | Anything else | Monospace, unmodified |
 
 Recognition must never slow down or interrupt scan-and-send.
+
+On the receiver, the caption above the value carries the symbology — and `OCR TEXT` for a
+captured line, so the technician reading it back knows whether a machine decoded it or a
+camera read it.
 
 ## Failure states
 

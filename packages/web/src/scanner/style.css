@@ -150,6 +150,29 @@ video {
   }
 }
 
+/* Text capture does not sample continuously — it reads one frame the user
+   chooses. Leaving the sweep running would claim work that is not happening. */
+.viewport--text .sweep {
+  display: none;
+}
+
+/* The whole frame, letterboxed, rather than the cropped fill used for codes.
+   Capture reads the entire camera frame, and a product key is wide: under
+   `cover` on a portrait phone both ends of it sit outside the preview, so the
+   user cannot see what they are framing. Letterboxing is the only version where
+   what is on screen is what gets read.
+
+   The corner guide goes with it. It is a hint when aiming at a code; here it
+   would imply the text has to sit inside a box that has nothing to do with what
+   is captured, and the letterbox edges already show the frame. */
+.viewport--text video {
+  object-fit: contain;
+}
+
+.viewport--text .reticle {
+  display: none;
+}
+
 /* Success is gated on scan_ack, never on local decode — see main.ts. Everything
    below fires only once the relay has confirmed delivery. */
 .viewport.hit .reticle {
@@ -244,6 +267,97 @@ video {
   color: var(--muted);
   font-size: 0.875rem;
   text-align: center;
+}
+
+/* --- capture mode --- */
+
+/* Codes is the product and text capture is the fallback, so the switch sits
+   above the hint as a quiet segmented control rather than competing with the
+   capture action below it. */
+.modes {
+  display: flex;
+  gap: 2px;
+  margin: 0 auto 0.9rem;
+  padding: 2px;
+  max-width: 13rem;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-control);
+}
+
+button.mode {
+  padding: 0.5rem 0.75rem;
+  font-size: 0.8125rem;
+  color: var(--muted);
+  background: none;
+  border: 0;
+  border-radius: calc(var(--radius-control) - 3px);
+}
+
+button.mode:hover {
+  border-color: transparent;
+}
+
+/* Not the accent: that is spent on the pairing affordance and the value the
+   technician came for, and a mode switch is neither. */
+button.mode--on {
+  color: var(--text);
+  background: var(--raised);
+}
+
+/* --- captured text candidates --- */
+
+.candidates {
+  display: flex;
+  flex-direction: column;
+  gap: 0.4rem;
+  margin-top: 0.5rem;
+  max-height: 11rem;
+  overflow-y: auto;
+}
+
+button.candidate {
+  display: flex;
+  align-items: baseline;
+  gap: 0.6rem;
+  padding: 0.7rem 0.8rem;
+  text-align: left;
+  background: var(--surface);
+  border-radius: var(--radius-control);
+}
+
+.candidate-value {
+  flex: 1;
+  font: 500 0.9375rem/1.35 var(--mono);
+  color: var(--text);
+  overflow-wrap: anywhere;
+}
+
+/* The engine's own confidence, shown because a transcription is a reading and
+   the user is the one deciding. Never used to filter or reorder — a line the
+   engine doubts is often exactly the awkward product key being looked for. */
+.candidate-confidence {
+  font: 0.6875rem/1 var(--mono);
+  color: var(--muted-dim);
+  font-variant-numeric: tabular-nums;
+  flex: none;
+}
+
+/* Amber is the palette's not-ready colour and this is exactly that: a line the
+   engine is unsure of, which measurably is the one it misread. The word beside
+   the number carries it, so the colour is never the only cue. */
+.candidate-confidence.doubtful {
+  color: var(--warn);
+}
+
+/* Shown when the whole read came back doubtful. Amber for the same reason, and
+   the sentence does the work — the colour only agrees with it. */
+.panel > p.warn {
+  color: var(--warn);
+}
+
+.panel .label {
+  margin-top: 0.9rem;
 }
 
 /* Once a value is on screen it owns the panel. Leaving the aiming hint above it

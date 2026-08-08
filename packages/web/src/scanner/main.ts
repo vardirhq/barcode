@@ -1,4 +1,5 @@
 import {
+  OCR_FORMAT,
   parsePairFragment,
   RelayClient,
   type ConnectionStatus,
@@ -6,6 +7,13 @@ import {
 } from "@barcode/protocol";
 import { recognise } from "./content.js";
 import { createDecoder, type Decoder } from "./decoder.js";
+import {
+  createTextReader,
+  LOW_CONFIDENCE,
+  textReaderIsNative,
+  type TextCandidate,
+  type TextReader,
+} from "./ocr.js";
 import { el } from "../dom.js";
 import "./style.css";
 
@@ -19,6 +27,12 @@ const CONFIRM_PREF_KEY = "barcode.confirmBeforeSending";
 
 type Phase = "need_link" | "starting" | "scanning" | "ended" | "error";
 type SendState = "sending" | "sent" | "failed" | "awaiting_confirm";
+
+/**
+ * What the camera is being pointed at. Codes is the product; text capture is the
+ * fallback for the label that has no barcode on it. See docs/ui-spec.md#capture-modes.
+ */
+type Mode = "code" | "text";
 
 interface Pending {
   value: string;
@@ -38,12 +52,26 @@ let decoder: Decoder | null = null;
 let stream: MediaStream | null = null;
 let video: HTMLVideoElement | null = null;
 let scanTimer: number | null = null;
+/** Bumped whenever the decode loop stops, so an in-flight frame cannot outlive it. */
+let scanGeneration = 0;
 
 let pending: Pending | null = null;
 let lastSentValue: string | null = null;
 let lastSentAt = 0;
 let emptyFrames = 0;
 let torchOn = false;
+
+/* --- text capture --- */
+
+let mode: Mode = "code";
+let reader: TextReader | null = null;
+let readerLoading = false;
+/** 0–1 for the one-time engine download. Null once there is nothing to report. */
+let readerProgress: number | null = null;
+let readerFailed = false;
+/** Null until a frame has been captured; empty means the engine found nothing. */
+let candidates: TextCandidate[] | null = null;
+let reading = false;
 /**
  * Scans this session has confirmed delivered. Counts acks, not decodes, for the
  * same reason the success flash does — a number that includes scans the computer
@@ -183,15 +211,22 @@ function handleMessage(msg: ServerMessage): void {
 /* ------------------------------------------------------------------ */
 
 function beginScanLoop(): void {
-  if (!decoder || !video) return;
+  if (!decoder || !video || mode !== "code") return;
   const interval = decoder.intervalMs;
+  const generation = scanGeneration;
 
   const tick = async (): Promise<void> => {
-    if (phase !== "scanning" || !decoder || !video) return;
+    if (generation !== scanGeneration || phase !== "scanning" || !decoder || !video) return;
 
     if (video.readyState >= video.HAVE_CURRENT_DATA) {
       try {
         const found = await decoder.detect(video);
+        // A detect started before the loop was stopped can still resolve after
+        // it. Without this, switching to text mode could send one last barcode
+        // the user had already stopped aiming at, and switching back would leave
+        // two loops running.
+        if (generation !== scanGeneration) return;
+
         if (found.length === 0) {
           emptyFrames += 1;
           // The code left the frame, so an identical value is now a deliberate
@@ -212,9 +247,17 @@ function beginScanLoop(): void {
   void tick();
 }
 
-function stopScanning(): void {
+/** Halts decoding without touching the camera, so text mode can reuse the stream. */
+function stopScanLoop(): void {
+  scanGeneration += 1;
   if (scanTimer !== null) window.clearTimeout(scanTimer);
   scanTimer = null;
+}
+
+function stopScanning(): void {
+  stopScanLoop();
+  reader?.destroy();
+  reader = null;
   for (const track of stream?.getTracks() ?? []) track.stop();
   stream = null;
 }
@@ -284,6 +327,129 @@ function settlePending(state: "sent" | "failed", note?: string): void {
   renderResult();
 }
 
+/* ------------------------------------------------------------------ */
+/* Text capture                                                        */
+/* ------------------------------------------------------------------ */
+
+/**
+ * Text capture is deliberately not the scanning loop with a different engine.
+ *
+ * A barcode decode either succeeds exactly or fails; a transcription is a
+ * reading, and a wrong character in a product key is worse than no product key.
+ * So this mode never fires on its own: the user frames the label, captures,
+ * and picks the line. The line they tap is the string that is sent.
+ */
+function setMode(next: Mode): void {
+  if (mode === next) return;
+  mode = next;
+
+  clearCapture();
+  pending = null;
+  lastSentValue = null;
+
+  stopScanLoop();
+  if (mode === "code") beginScanLoop();
+  else void ensureReader();
+
+  renderPanel();
+  updateViewport();
+}
+
+/** Drops the candidates and unfreezes the preview. */
+function clearCapture(): void {
+  candidates = null;
+  reading = false;
+  void video?.play().catch(() => undefined);
+}
+
+async function ensureReader(): Promise<void> {
+  if (reader || readerLoading) return;
+
+  readerLoading = true;
+  readerFailed = false;
+  readerProgress = textReaderIsNative() ? null : 0;
+  renderPanel();
+
+  try {
+    reader = await createTextReader((fraction) => {
+      readerProgress = fraction;
+      updateReaderProgress();
+    });
+  } catch {
+    // The reason stays here. It would be an engine string at best and something
+    // derived from the page at worst, and neither belongs in front of the user.
+    readerFailed = true;
+  } finally {
+    readerLoading = false;
+    readerProgress = null;
+    renderPanel();
+  }
+}
+
+async function capture(): Promise<void> {
+  if (!reader || !video || reading) return;
+
+  const width = video.videoWidth;
+  const height = video.videoHeight;
+  if (width === 0 || height === 0) return;
+
+  // Full sensor resolution, no downscaling. The barcode path shrinks frames
+  // because ZXing reads a small one just as well; text recognition is the
+  // opposite — resolution is most of the accuracy.
+  //
+  // The canvas is a local: it is read once, never uploaded, and dropped when
+  // this call returns. Recognition runs entirely on the device.
+  const canvas = document.createElement("canvas");
+  canvas.width = width;
+  canvas.height = height;
+  canvas.getContext("2d")?.drawImage(video, 0, 0, width, height);
+
+  // Freeze the preview on the captured frame, so what the engine read and what
+  // the user is looking at are the same picture. Text mode letterboxes the
+  // preview rather than cropping it precisely so that this holds — see
+  // `.viewport--text video` in style.css.
+  video.pause();
+
+  candidates = null;
+  reading = true;
+  pending = null;
+  renderPanel();
+
+  let found: TextCandidate[] = [];
+  try {
+    found = await reader.read(canvas);
+  } catch {
+    found = [];
+  }
+
+  reading = false;
+
+  // Switching back to codes mid-read cancels the capture rather than dropping a
+  // stale candidate list into a panel that has moved on.
+  if (mode !== "text") return;
+
+  candidates = found;
+  renderPanel();
+  if (found.length > 0) vibrate(20);
+}
+
+/**
+ * Send a line the user chose.
+ *
+ * Choosing it *is* the confirmation, so this does not go through the duplicate
+ * suppression the scanning loop needs — tapping the same line twice is a
+ * deliberate resend, not a camera firing repeatedly at one barcode.
+ */
+function pickCandidate(value: string): void {
+  if (confirmBeforeSending()) {
+    pending = { value, format: OCR_FORMAT, state: "awaiting_confirm", timer: null };
+    vibrate(20);
+    renderResult();
+    return;
+  }
+  sendScan(value, OCR_FORMAT);
+}
+
 function vibrate(pattern: number | number[]): void {
   if ("vibrate" in navigator) navigator.vibrate(pattern);
 }
@@ -337,6 +503,22 @@ function updateBar(override?: string): void {
         ? ""
         : `${deliveredCount} ${deliveredCount === 1 ? "scan" : "scans"}`;
   }
+}
+
+/** The sweep claims the decoder is sampling, which is only true in code mode. */
+function updateViewport(): void {
+  const viewport = root!.querySelector<HTMLElement>(".viewport");
+  viewport?.classList.toggle("viewport--text", mode === "text");
+}
+
+function readerStatusText(): string {
+  if (readerProgress === null) return "Preparing text capture…";
+  return `Getting the text engine ready… ${Math.round(readerProgress * 100)}%`;
+}
+
+function updateReaderProgress(): void {
+  const node = root!.querySelector<HTMLElement>(".panel .loading");
+  if (node) node.textContent = readerStatusText();
 }
 
 function renderResult(): void {
@@ -498,8 +680,6 @@ function render(): void {
   if (stream) video.srcObject = stream;
   void video.play().catch(() => undefined);
 
-  const confirmOn = confirmBeforeSending();
-
   root!.append(
     el("div", { class: "bar" }, [
       el("span", { class: "dot dot--ok" }),
@@ -520,44 +700,203 @@ function render(): void {
       // Decoration on a state the panel below also states in words.
       el("div", { class: "check", attrs: { "aria-hidden": "true" }, text: "✓" }),
     ]),
-    el("div", { class: "panel" }, [
-      el("p", { text: "Point the camera at a barcode or QR code" }),
-      el("div", { class: "result" }),
+    el("div", { class: "panel" }),
+  );
+
+  updateBar();
+  updateViewport();
+  renderPanel();
+}
+
+/**
+ * The panel is rebuilt on its own rather than through `render()`, because a full
+ * re-render replaces the `<video>` element — which would re-mount the camera and
+ * throw away a frozen capture every time the user switched mode or a candidate
+ * arrived.
+ */
+function renderPanel(): void {
+  const panel = root!.querySelector<HTMLElement>(".panel");
+  if (!panel) return;
+
+  const confirmOn = confirmBeforeSending();
+
+  panel.replaceChildren(
+    el("div", { class: "modes", attrs: { role: "group", "aria-label": "Capture mode" } }, [
+      modeButton("code", "Codes"),
+      modeButton("text", "Text"),
+    ]),
+    ...(mode === "code" ? codeSection() : textSection()).filter((node) => node !== null),
+    el("div", { class: "controls" }, [
+      el("button", {
+        class: torchOn ? "on" : "",
+        text: "Light",
+        on: { click: () => void toggleTorch() },
+      }),
+      el("button", {
+        class: confirmOn ? "on" : "",
+        text: confirmOn ? "Confirm: on" : "Confirm: off",
+        on: {
+          click: () => {
+            localStorage.setItem(CONFIRM_PREF_KEY, String(!confirmOn));
+            renderPanel();
+          },
+        },
+      }),
+      el("button", {
+        text: "Disconnect",
+        on: {
+          click: () => {
+            client?.send({ type: "leave" });
+            client?.stop();
+            stopScanning();
+            phase = "ended";
+            message = "Disconnected.";
+            render();
+          },
+        },
+      }),
+    ]),
+  );
+
+  renderResult();
+}
+
+function modeButton(value: Mode, label: string): HTMLElement {
+  const active = mode === value;
+  return el("button", {
+    class: active ? "mode mode--on" : "mode",
+    attrs: { "aria-pressed": String(active) },
+    text: label,
+    on: { click: () => setMode(value) },
+  });
+}
+
+function codeSection(): Node[] {
+  return [
+    el("p", { text: "Point the camera at a barcode or QR code" }),
+    el("div", { class: "result" }),
+  ];
+}
+
+/**
+ * Every branch here ends in either a capture action or a plain sentence about
+ * why there is not one. Text capture is the fallback mode, so a dead end in it
+ * must never look like the scanner itself has broken.
+ */
+function textSection(): (Node | null)[] {
+  const result = el("div", { class: "result" });
+
+  if (readerFailed) {
+    return [
+      el("p", { class: "error", text: "Text capture could not start on this device." }),
+      result,
       el("div", { class: "controls" }, [
         el("button", {
-          class: torchOn ? "on" : "",
-          text: "Light",
-          on: { click: () => void toggleTorch() },
-        }),
-        el("button", {
-          class: confirmOn ? "on" : "",
-          text: confirmOn ? "Confirm: on" : "Confirm: off",
+          class: "primary",
+          text: "Try again",
           on: {
             click: () => {
-              localStorage.setItem(CONFIRM_PREF_KEY, String(!confirmOn));
-              render();
-            },
-          },
-        }),
-        el("button", {
-          text: "Disconnect",
-          on: {
-            click: () => {
-              client?.send({ type: "leave" });
-              client?.stop();
-              stopScanning();
-              phase = "ended";
-              message = "Disconnected.";
-              render();
+              readerFailed = false;
+              void ensureReader();
             },
           },
         }),
       ]),
-    ]),
+    ];
+  }
+
+  if (readerLoading || !reader) {
+    return [el("p", { class: "loading", text: readerStatusText() }), result];
+  }
+
+  if (reading) {
+    return [el("p", { class: "loading", text: "Reading the text…" }), result];
+  }
+
+  if (candidates === null) {
+    return [
+      el("p", { text: "Fill the frame with the printed text, then capture" }),
+      result,
+      el("div", { class: "controls" }, [
+        el("button", {
+          class: "primary",
+          text: "Capture text",
+          on: { click: () => void capture() },
+        }),
+      ]),
+    ];
+  }
+
+  const retake = el("div", { class: "controls" }, [
+    el("button", {
+      text: "Capture again",
+      on: {
+        click: () => {
+          pending = null;
+          clearCapture();
+          renderPanel();
+        },
+      },
+    }),
+  ]);
+
+  if (candidates.length === 0) {
+    return [
+      el("p", { text: "No text found. Move closer, hold steady, and try again." }),
+      result,
+      retake,
+    ];
+  }
+
+  // A frame the engine could not read at all still produces lines — it returns
+  // fragments of noise rather than nothing. Left alone they sit under "tap the
+  // value to send" as if one of them were the answer, so when not a single line
+  // came back with any confidence, say what actually happened.
+  const allDoubtful = candidates.every(
+    (candidate) => candidate.confidence !== null && candidate.confidence < LOW_CONFIDENCE,
   );
 
-  updateBar();
-  renderResult();
+  return [
+    result,
+    allDoubtful
+      ? el("p", {
+          class: "warn",
+          text: "Nothing read clearly. Move closer, hold steady, or turn the light on.",
+        })
+      : null,
+    // The tap is the confirmation, so the label has to say what it commits to.
+    el("div", { class: "label", text: "Tap the value to send" }),
+    el(
+      "div",
+      { class: "candidates" },
+      candidates.map((candidate) => {
+        const doubtful =
+          candidate.confidence !== null && candidate.confidence < LOW_CONFIDENCE;
+        return el(
+          "button",
+          { class: "candidate", on: { click: () => pickCandidate(candidate.value) } },
+          [
+            // textContent, like everything else here. Read off a camera or not,
+            // this string is never parsed as markup.
+            el("span", { class: "candidate-value", text: candidate.value }),
+            candidate.confidence === null
+              ? null
+              : el("span", {
+                  // Amber and a word, not a quiet number: the lines the engine
+                  // doubts really are the ones it gets wrong, and a technician
+                  // reading a key back at a counter will not weigh "56%" on its
+                  // own. Never green — that is reserved for a delivered scan.
+                  class: doubtful ? "candidate-confidence doubtful" : "candidate-confidence",
+                  text: doubtful
+                    ? `${Math.round(candidate.confidence)}% · check`
+                    : `${Math.round(candidate.confidence)}%`,
+                }),
+          ],
+        );
+      }),
+    ),
+    retake,
+  ];
 }
 
 function setMeta(name: string, content: string): void {

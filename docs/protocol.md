@@ -110,6 +110,19 @@ rejected with `already_paired`.
 | `scan` | `{ id, value, format, ts }` | `id` is a client-generated UUID for ack correlation and idempotency. |
 | `leave` | — | Graceful disconnect; does not end the session. |
 
+### `format`
+
+A canonical symbology name (`CODE_128`, `QR_CODE`, `DATA_MATRIX`, …), or the reserved
+value `OCR_TEXT` for a line the user captured as printed text rather than decoded from a
+barcode. `OCR_FORMAT` in `packages/protocol` is the source of truth; no symbology
+normalises to it.
+
+The distinction is worth a wire field because the two are not equally trustworthy: a
+decode is exact, a transcription was read off a camera frame and confirmed by a human.
+The receiver shows it in the caption beside the value. Both are otherwise handled
+identically — same limits, same buffering, same acks, and the relay does not treat one
+differently from the other.
+
 ### Relay → scanner
 
 | Type | Payload | Meaning |

@@ -47,12 +47,31 @@ Justified once the workflow has proven itself with real users.
 - Persistent preferences: sound, vibration, auto-send, flashlight, enabled formats — but
   never sessions or scan content
 
+## Phase 0.1 — text capture
+
+OCR was on the out-of-scope list below until it shipped. It is the one item that moved,
+and the reason is that it does not pull against the single job — it *is* the single job
+applied to a label with no barcode on it. A technician holding a chassis sticker or a
+router's Wi-Fi card is in exactly the situation the product exists for, and telling them
+to type it defeats the point.
+
+It earns its place only because it is built as a deliberate act rather than a second
+scanning loop. See [Text capture](product-overview.md#text-capture-ocr) for the shape and
+[the UI spec](ui-spec.md#capture-modes) for the states.
+
+- Explicit mode switch; codes stay the default and are untouched
+- Capture a frame, recognise, show candidate lines
+- The user taps a line to send it; nothing auto-sends
+- The line shown is byte-for-byte the value sent
+- `TextDetector` where available, WASM Tesseract elsewhere, both on-device
+- Format `OCR_TEXT` on the wire, so the receiver can tell a transcription from a decode
+
 ## Explicitly out of scope
 
 Not for the MVP, and each one would pull the product away from its single job:
 
 user accounts · permanent paired computers · cloud scan history · inventory management ·
-desktop applications · browser extensions · OCR · image transfer · file transfer ·
+desktop applications · browser extensions · image transfer · file transfer ·
 clipboard synchronisation · device management · plugin systems · teams · analytics
 dashboards · subscriptions · custom automation · public API
 
@@ -63,12 +82,16 @@ are not "later" features; they are features this product should not have.
 
 ## Future extensions, if the core proves useful
 
-**OCR** — capture text with no barcode: serial numbers, Wi-Fi passwords, printed keys.
-The user selects the detected text and sends it. This is the most-requested-shaped
-feature and the most likely genuine expansion.
+**Correcting a transcription** — text capture deliberately ships with no edit step: a
+candidate is sent exactly as read, or not at all. That is the honest default, but it
+means one misread character costs a whole retake. An edit field on the review step would
+fix that, and the design question it raises is worth answering with real usage: an edited
+value is no longer something the camera read, and the receiver should probably say so
+rather than presenting it as a scan.
 
-**Multi-line capture** — grab several fields at once and show them as labelled values in
-the browser (Serial, Product key, …).
+**Multi-line capture** — grab several fields at once and send them as labelled values in
+the browser (Serial, Product key, …). Text capture already recognises every line on a
+label and shows them together; this is the step of sending more than one.
 
 **Scan transformations** — optional, explicit rules to strip spaces, remove line breaks,
 uppercase, or remove hyphens. Always opt-in and always visible, because silently altering

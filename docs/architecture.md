@@ -56,6 +56,7 @@ scanner page. Never a custom scheme like `scanner://`.
 | Phone scanner (web) | Same app, loaded on demand | Shares the protocol client and WS reconnect logic verbatim; see [single entry point](#single-entry-point) |
 | QR rendering | Client-side, e.g. `qrcode` | The pairing secret must never be rendered server-side into an image URL |
 | Barcode decode (web) | `BarcodeDetector`, `zxing-wasm` fallback | Native path is dramatically faster where available |
+| Text capture (web) | `TextDetector`, `tesseract.js` fallback | Same native-first shape; on Android the native path is ML Kit |
 | Barcode decode (native) | CameraX + ML Kit barcode scanning | Best-in-class on Android, on-device, no network |
 | Android app | Kotlin, Jetpack Compose | Phase 1 |
 
@@ -111,6 +112,37 @@ re-applying the fragment across a 3xx — the fragment is the credential.
 A receiver load fetches the ~1.5 kB router plus its ~31 kB role chunk; the scanner's
 chunk, the 37 kB zxing wrapper and the 1 MB WASM stay unfetched. Cold-load speed on an
 unfamiliar PC is a stated goal, so this must not regress into a static import.
+
+The text-recognition engine sits behind a second dynamic import, one level deeper, for
+the same reason and more of it. A phone that has native `TextDetector` never fetches it;
+a phone that does not fetches it only when the user first chooses text capture, and a
+technician who only scans barcodes never pays for it at all.
+
+### The OCR assets
+
+The WASM engine is staged into `packages/web/public/ocr/` by
+`packages/web/scripts/copy-ocr-assets.mjs`, which runs from `prebuild` and `predev`. It is
+generated from `node_modules` and git-ignored: about 14 MB on disk, of which a device
+fetches one ~4 MB core plus the ~3 MB language model, once, cached by the browser.
+
+Three details are load-bearing:
+
+- **`public/`, not an import.** The engine loads its core and language model by URL from
+  inside a worker, so the paths have to be stable strings that survive a hashed
+  production build.
+- **Our own origin, never a CDN.** The engine's defaults fetch from jsDelivr. The relay
+  serves `default-src 'self'`, and a third-party request from a live scanner page would
+  tell someone else that a session is in progress — the same reasoning as the self-hosted
+  fonts.
+- **`workerBlobURL: false`.** The default re-serves the worker from a `blob:` URL, which
+  `script-src 'self'` refuses. Loaded from its path directly, the engine needs no CSP
+  relaxation at all: `'wasm-unsafe-eval'` was already there for ZXing, and nothing in the
+  engine reaches for `eval`.
+
+`tesseract.js-core` and `@tesseract.js-data/eng` are devDependencies rather than runtime
+ones, because nothing imports them — the copy script reads their files at build time.
+That keeps ~35 MB of engine builds out of the runtime image, which installs with
+`--omit=dev`.
 
 Device type still informs *copy* in one place: someone who typed the URL on a phone lands
 on the receiver, which has nothing to paste into, so a hint points them at the computer.

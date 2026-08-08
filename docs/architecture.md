@@ -53,15 +53,15 @@ scanner page. Never a custom scheme like `scanner://`.
 | --- | --- | --- |
 | Relay | TypeScript, Node, Fastify + `ws` | Shares protocol types with both web clients; one language for the whole MVP |
 | Receiver | Vanilla TS + Vite, no framework | The page has ~5 states. A framework is more bytes than logic, and cold-load speed on a fresh PC matters |
-| Phone scanner (web) | Same stack, separate entry point | Shares the protocol client and WS reconnect logic verbatim |
+| Phone scanner (web) | Same app, loaded on demand | Shares the protocol client and WS reconnect logic verbatim; see [single entry point](#single-entry-point) |
 | QR rendering | Client-side, e.g. `qrcode` | The pairing secret must never be rendered server-side into an image URL |
 | Barcode decode (web) | `BarcodeDetector`, `zxing-wasm` fallback | Native path is dramatically faster where available |
 | Barcode decode (native) | CameraX + ML Kit barcode scanning | Best-in-class on Android, on-device, no network |
 | Android app | Kotlin, Jetpack Compose | Phase 1 |
 
-A shared `packages/protocol` holds message types, error codes, and limits, imported by
-relay, receiver, and web scanner. The Android app mirrors them by hand — the surface is
-small enough that codegen is not worth it.
+A shared `packages/protocol` holds message types, error codes, limits, and the role
+decision, imported by the relay and the web app. The Android app mirrors them by hand —
+the surface is small enough that codegen is not worth it.
 
 ### Suggested layout
 
@@ -69,11 +69,53 @@ small enough that codegen is not worth it.
 packages/
   protocol/     shared message types, error codes, limits
   relay/        Fastify + ws server
-  receiver/     PC-side web app
-  scanner-web/  phone-side web app
+  web/          one app for both devices, split by role at runtime
 android/        Phase 1 native app
 docs/
 ```
+
+## Single entry point
+
+Both devices open the same URL. Which half of the product a page becomes is decided in
+the browser by `roleForUrl` (in `packages/protocol`), and the deciding signal is the
+**pairing fragment — never the user agent**.
+
+That is not squeamishness about UA sniffing; it is that "is this a phone" is the wrong
+question. The right one is "is this device joining a session or starting one", and the
+fragment answers it exactly. Deciding by device gets the honest cases wrong: an Android
+tablet used as the receiver, a laptop with a webcam used as the scanner, a phone forced
+into desktop mode.
+
+The rules, in order:
+
+| URL | Role |
+| --- | --- |
+| any path with a valid `#s=…&t=…` fragment | scanner |
+| latched `scanner` role in `sessionStorage` | scanner |
+| `/p` or `/p/` with no fragment | scanner, showing "need a pairing link" |
+| anything else | receiver |
+
+**The latch is load-bearing.** The scanner strips the secret out of the address bar the
+instant it reads it (`history.replaceState`), so by the next reload the fragment is gone.
+Without a stored role the phone would silently reappear as a receiver. It lives in
+`sessionStorage`, so the role dies with the tab exactly as the receiver's credential does.
+
+**`/p` survives as the pairing-QR path.** Phase 1's Android app registers an intent
+filter on the pairing URL; a filter on the site root would hijack every visit to the
+origin, including someone opening the receiver on an Android tablet. So the QR keeps a
+narrow path while typed visits to `/` still route correctly. The relay returns the same
+`index.html` for both rather than redirecting, so nothing depends on a browser
+re-applying the fragment across a 3xx — the fragment is the credential.
+
+**The scanner is behind a dynamic import**, so the receiver never downloads the decoder.
+A receiver load fetches the ~1.5 kB router plus its ~31 kB role chunk; the scanner's
+chunk, the 37 kB zxing wrapper and the 1 MB WASM stay unfetched. Cold-load speed on an
+unfamiliar PC is a stated goal, so this must not regress into a static import.
+
+Device type still informs *copy* in one place: someone who typed the URL on a phone lands
+on the receiver, which has nothing to paste into, so a hint points them at the computer.
+That is a capability query (`matchMedia`), not a user-agent test, and it changes wording
+only — never the role.
 
 ## Session storage
 

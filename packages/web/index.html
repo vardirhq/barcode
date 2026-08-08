@@ -2,7 +2,10 @@
 <html lang="en">
   <head>
     <meta charset="utf-8" />
-    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <!-- Deliberately role-neutral. The scanner tightens this at runtime
+         (maximum-scale, dark colour scheme, theme colour) because pinch-zoom
+         must not fight the camera; the receiver must stay zoomable. -->
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
     <meta name="robots" content="noindex, nofollow, noarchive" />
     <meta name="referrer" content="no-referrer" />
     <meta name="color-scheme" content="light dark" />
@@ -10,12 +13,9 @@
     <link rel="icon" href="data:," />
   </head>
   <body>
-    <main id="app" class="card" aria-labelledby="heading">
-      <noscript>This page needs JavaScript to receive scans.</noscript>
+    <main id="app">
+      <noscript>This page needs JavaScript.</noscript>
     </main>
-    <p class="footnote">
-      Scans are relayed, never stored. Closing this page ends the session.
-    </p>
     <script type="module" src="/src/main.ts"></script>
   </body>
 </html>

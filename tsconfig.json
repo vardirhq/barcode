@@ -1,9 +1,4 @@
 {
   "files": [],
-  "references": [
-    { "path": "packages/protocol" },
-    { "path": "packages/relay" },
-    { "path": "packages/receiver" },
-    { "path": "packages/scanner-web" }
-  ]
+  "references": [{ "path": "packages/protocol" }, { "path": "packages/relay" }]
 }

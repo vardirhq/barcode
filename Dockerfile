@@ -6,8 +6,7 @@ WORKDIR /app
 COPY package.json package-lock.json tsconfig.base.json tsconfig.json ./
 COPY packages/protocol/package.json packages/protocol/
 COPY packages/relay/package.json packages/relay/
-COPY packages/receiver/package.json packages/receiver/
-COPY packages/scanner-web/package.json packages/scanner-web/
+COPY packages/web/package.json packages/web/
 RUN npm ci
 
 COPY packages/ packages/
@@ -19,8 +18,7 @@ WORKDIR /app
 COPY package.json package-lock.json ./
 COPY packages/protocol/package.json packages/protocol/
 COPY packages/relay/package.json packages/relay/
-COPY packages/receiver/package.json packages/receiver/
-COPY packages/scanner-web/package.json packages/scanner-web/
+COPY packages/web/package.json packages/web/
 # Whole workspace rather than `-w @barcode/relay`: npm may or may not nest a
 # workspace's node_modules depending on hoisting, and a COPY of a path that
 # turns out not to exist fails the build. The front-end runtime deps this pulls
@@ -42,8 +40,7 @@ COPY packages/relay/package.json packages/relay/
 COPY --from=build /app/packages/protocol/dist packages/protocol/dist
 COPY --from=build /app/packages/protocol/package.json packages/protocol/
 COPY --from=build /app/packages/relay/dist packages/relay/dist
-COPY --from=build /app/packages/receiver/dist packages/receiver/dist
-COPY --from=build /app/packages/scanner-web/dist packages/scanner-web/dist
+COPY --from=build /app/packages/web/dist packages/web/dist
 
 USER node
 EXPOSE 3000

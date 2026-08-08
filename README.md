@@ -30,8 +30,7 @@ is left behind.
 ```
 packages/protocol/     shared message types, limits, pairing URLs, WS client
 packages/relay/        Fastify + ws server; sessions live in memory only
-packages/receiver/     the page opened on the computer
-packages/scanner-web/  the phone-side scanner
+packages/web/          one app for both devices; role comes from the pairing fragment
 ```
 
 ## Development
@@ -42,7 +41,7 @@ npm run build          # protocol, both front-ends, then the relay
 npm test               # relay unit + integration tests
 npm run typecheck
 
-npm start              # serves receiver at / and scanner at /p/ on :3000
+npm start              # serves the app at / and /p/ on :3000
 ```
 
 Open `http://localhost:3000` on the computer. The phone needs HTTPS for camera

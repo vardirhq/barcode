@@ -7,8 +7,13 @@ export interface Config {
   publicOrigin: string;
   wsUrl: string;
   maxSessions: number;
-  /** Serve the built receiver and scanner from this process. */
+  /** Serve the built front-end from this process. */
   serveStatic: boolean;
+  /**
+   * Root of the built front-end. Defaults to `packages/web/dist`; set only for
+   * an unusual layout, or by tests that serve a fixture instead of a real build.
+   */
+  staticRoot: string | undefined;
   /** Trust X-Forwarded-For. Only enable behind a proxy you control. */
   trustProxy: boolean;
 }
@@ -36,6 +41,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
       10,
     ),
     serveStatic: env["SERVE_STATIC"] !== "false",
+    staticRoot: env["STATIC_ROOT"],
     trustProxy: env["TRUST_PROXY"] === "true",
   };
 }

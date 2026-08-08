@@ -6,6 +6,7 @@ import {
   MAX_SCAN_VALUE_BYTES,
   parseClientMessage,
   parsePairFragment,
+  roleForUrl,
 } from "@barcode/protocol";
 
 describe("message parsing", () => {
@@ -101,5 +102,48 @@ describe("pairing URLs", () => {
     for (const input of ["", "#", "#s=only", "#t=only", "#random=1"]) {
       assert.equal(parsePairFragment(input), null);
     }
+  });
+});
+
+describe("role selection", () => {
+  const pairing = "#s=abc&t=xyz";
+
+  it("sends a pairing link to the scanner from any path", () => {
+    assert.equal(roleForUrl({ pathname: "/", hash: pairing }), "scanner");
+    assert.equal(roleForUrl({ pathname: "/p", hash: pairing }), "scanner");
+    assert.equal(roleForUrl({ pathname: "/p/", hash: pairing }), "scanner");
+  });
+
+  it("defaults a bare visit to the receiver", () => {
+    assert.equal(roleForUrl({ pathname: "/", hash: "" }), "receiver");
+  });
+
+  it("keeps the scanner role after the secret is scrubbed from the address bar", () => {
+    // The scanner replaces the URL with `location.pathname` the moment it reads
+    // the fragment, so a reload arrives with no hash. Without the latch the phone
+    // would silently reappear as a receiver.
+    assert.equal(roleForUrl({ pathname: "/", hash: "" }, "scanner"), "scanner");
+  });
+
+  it("treats the QR path alone as scanner intent", () => {
+    // A bare /p/ should land on "need a pairing link", not on a useless receiver.
+    assert.equal(roleForUrl({ pathname: "/p", hash: "" }), "scanner");
+    assert.equal(roleForUrl({ pathname: "/p/", hash: "" }), "scanner");
+  });
+
+  it("does not mistake a path that merely starts with p for the QR path", () => {
+    assert.equal(roleForUrl({ pathname: "/print", hash: "" }), "receiver");
+    assert.equal(roleForUrl({ pathname: "/pair", hash: "" }), "receiver");
+  });
+
+  it("ignores a latched receiver role and any unrecognised latch", () => {
+    // Only "scanner" is sticky; a stale or junk value must not pin the role.
+    assert.equal(roleForUrl({ pathname: "/", hash: "" }, "receiver"), "receiver");
+    assert.equal(roleForUrl({ pathname: "/", hash: "" }, "nonsense"), "receiver");
+    assert.equal(roleForUrl({ pathname: "/", hash: pairing }, "receiver"), "scanner");
+  });
+
+  it("ignores a partial fragment that carries no usable credentials", () => {
+    assert.equal(roleForUrl({ pathname: "/", hash: "#s=only" }), "receiver");
   });
 });

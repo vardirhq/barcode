@@ -13,17 +13,31 @@
 
 const BASE_TITLE = "Scanner";
 
-const FAVICON_IDLE =
+/**
+ * Two states, distinguished by shape as well as colour: idle is a flat bar, a
+ * waiting scan is a barcode. At 16px in a crowded tab strip the silhouette is
+ * what the technician actually catches out of the corner of an eye.
+ *
+ * Palette matches src/theme.css.
+ */
+const favicon = (bars: string): string =>
   "data:image/svg+xml," +
   encodeURIComponent(
-    `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16"><rect width="16" height="16" rx="3" fill="#626b75"/></svg>`,
+    `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16">` +
+      `<rect width="16" height="16" rx="3" fill="#100e0c"/>${bars}</svg>`,
   );
 
-const FAVICON_ACTIVE =
-  "data:image/svg+xml," +
-  encodeURIComponent(
-    `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16"><rect width="16" height="16" rx="3" fill="#1a7f4b"/></svg>`,
-  );
+const FAVICON_IDLE = favicon(`<rect x="3" y="7" width="10" height="2" rx="1" fill="#4a4038"/>`);
+
+const FAVICON_ACTIVE = favicon(
+  [
+    `<rect x="3" y="3" width="1.5" height="10" fill="#8b6bff"/>`,
+    `<rect x="5.5" y="3" width="1" height="10" fill="#8b6bff"/>`,
+    `<rect x="7.5" y="3" width="2" height="10" fill="#8b6bff"/>`,
+    `<rect x="10.5" y="3" width="1" height="10" fill="#8b6bff"/>`,
+    `<rect x="12.5" y="3" width="1.5" height="10" fill="#8b6bff"/>`,
+  ].join(""),
+);
 
 function faviconLink(): HTMLLinkElement {
   let link = document.querySelector<HTMLLinkElement>('link[rel="icon"]');

@@ -1,21 +1,10 @@
 /* Camera first. UI chrome stays minimal so the user can aim immediately.
-   Dark only — a white phone UI behind a camera preview is glare at the counter. */
+   Dark only — a white phone UI behind a camera preview is glare at the counter.
 
-:root {
-  --bg: #0b0e13;
-  --panel: #151a22;
-  --border: #262e3a;
-  --text: #eef2f7;
-  --muted: #98a2b0;
-  --ok: #34c759;
-  --danger: #ff453a;
-  --accent: #4f8ef7;
-  --mono: ui-monospace, "SF Mono", Menlo, monospace;
-}
+   Shares the receiver's palette and typefaces so the two halves of one session
+   look like one product. See docs/ui-spec.md#visual-direction. */
 
-* {
-  box-sizing: border-box;
-}
+@import "../theme.css";
 
 html,
 body {
@@ -26,7 +15,7 @@ body {
   margin: 0;
   background: var(--bg);
   color: var(--text);
-  font: 16px/1.5 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+  font: 16px/1.5 var(--sans);
   overscroll-behavior: none;
   -webkit-user-select: none;
   user-select: none;
@@ -45,41 +34,25 @@ body {
 .bar {
   display: flex;
   align-items: center;
-  gap: 0.5rem;
-  padding: 0.85rem 1rem;
-  font-size: 0.9rem;
+  gap: 0.55rem;
+  padding: 0.85rem 1.1rem;
+  font-size: 0.85rem;
   font-weight: 500;
-  background: var(--panel);
+  background: var(--chrome);
   border-bottom: 1px solid var(--border);
   flex: none;
 }
 
-.dot {
-  width: 0.55rem;
-  height: 0.55rem;
-  border-radius: 50%;
-  background: var(--muted);
-  flex: none;
-}
-
-.dot--ok {
-  background: var(--ok);
-}
-.dot--danger {
-  background: var(--danger);
-}
-.dot--pulse {
-  animation: pulse 1.6s ease-in-out infinite;
-}
-
-@keyframes pulse {
-  50% {
-    opacity: 0.35;
-  }
-}
-
 .bar .spacer {
   flex: 1;
+}
+
+/* Session-local and never stored: it exists so the technician can tell at a
+   glance that the last few scans really went through. */
+.bar .count {
+  font: 0.6875rem/1 var(--mono);
+  color: var(--muted-dim);
+  font-variant-numeric: tabular-nums;
 }
 
 /* --- camera --- */
@@ -99,24 +72,98 @@ video {
   display: block;
 }
 
-/* A hint, not a constraint: decoding uses the whole frame. */
+/* A hint, not a constraint: decoding uses the whole frame, so the guide is four
+   corners rather than a box that implies the code must sit inside it. */
 .reticle {
   position: absolute;
-  inset: 50% 12% auto;
+  inset: 50% 11% auto;
   transform: translateY(-50%);
   aspect-ratio: 1.35;
-  border: 2px solid rgb(255 255 255 / 55%);
-  border-radius: 16px;
-  box-shadow: 0 0 0 100vmax rgb(0 0 0 / 28%);
+  border-radius: 18px;
+  box-shadow: 0 0 0 100vmax rgb(0 0 0 / 34%);
   pointer-events: none;
+  /* Clips the sweep to the guide. The scrim above is the element's own
+     box-shadow, which `overflow` does not touch. */
+  overflow: hidden;
+  transition: box-shadow 140ms ease;
+}
+
+.reticle .corner {
+  position: absolute;
+  width: 26px;
+  height: 26px;
+  border: 0 solid var(--accent);
   transition: border-color 140ms ease;
 }
 
+.reticle .corner.tl {
+  top: 0;
+  left: 0;
+  border-top-width: 2px;
+  border-left-width: 2px;
+  border-radius: 12px 0 0 0;
+}
+.reticle .corner.tr {
+  top: 0;
+  right: 0;
+  border-top-width: 2px;
+  border-right-width: 2px;
+  border-radius: 0 12px 0 0;
+}
+.reticle .corner.bl {
+  bottom: 0;
+  left: 0;
+  border-bottom-width: 2px;
+  border-left-width: 2px;
+  border-radius: 0 0 0 12px;
+}
+.reticle .corner.br {
+  bottom: 0;
+  right: 0;
+  border-bottom-width: 2px;
+  border-right-width: 2px;
+  border-radius: 0 0 12px 0;
+}
+
+/* Reads as "looking", which is the honest state: the decoder really is sampling
+   continuously. It stops on a hit so the sweep never overlaps the success flash. */
+.sweep {
+  position: absolute;
+  left: 0;
+  right: 0;
+  top: 6%;
+  height: 2px;
+  background: linear-gradient(90deg, transparent, var(--accent), transparent);
+  animation: sweep 2.6s ease-in-out infinite;
+  transition: opacity 140ms ease;
+}
+
+/* Animating `top` rather than a transform: the line is 2px tall, so a
+   percentage translate would resolve against 2px and travel nowhere. */
+@keyframes sweep {
+  0%,
+  100% {
+    top: 6%;
+  }
+  50% {
+    top: calc(94% - 2px);
+  }
+}
+
+/* Success is gated on scan_ack, never on local decode — see main.ts. Everything
+   below fires only once the relay has confirmed delivery. */
 .viewport.hit .reticle {
-  border-color: var(--ok);
   box-shadow:
-    0 0 0 100vmax rgb(0 0 0 / 28%),
-    0 0 24px rgb(52 199 89 / 55%);
+    0 0 0 100vmax rgb(0 0 0 / 34%),
+    0 0 30px rgb(74 222 128 / 45%);
+}
+
+.viewport.hit .reticle .corner {
+  border-color: var(--ok);
+}
+
+.viewport.hit .sweep {
+  opacity: 0;
 }
 
 .flash {
@@ -140,19 +187,70 @@ video {
   }
 }
 
+/* The unambiguous "it landed" mark, in the middle of where the user is already
+   looking. Text in the panel says the same thing — this is never the only cue. */
+.check {
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  width: 56px;
+  height: 56px;
+  margin: -28px 0 0 -28px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font: 700 1.6rem/1 var(--sans);
+  color: var(--accent-ink);
+  background: var(--ok);
+  border-radius: 50%;
+  opacity: 0;
+  pointer-events: none;
+}
+
+.viewport.hit .check {
+  animation: pop 620ms ease-out;
+}
+
+@keyframes pop {
+  0% {
+    opacity: 0;
+    transform: scale(0.6);
+  }
+  20% {
+    opacity: 1;
+    transform: scale(1);
+  }
+  75% {
+    opacity: 1;
+    transform: scale(1);
+  }
+  100% {
+    opacity: 0;
+    transform: scale(1);
+  }
+}
+
 /* --- bottom panel --- */
 
 .panel {
   flex: none;
-  padding: 1rem 1.15rem 1.35rem;
-  background: var(--panel);
+  padding: 1rem 1.15rem 1.6rem;
+  background: var(--chrome);
   border-top: 1px solid var(--border);
 }
 
-.panel p {
+.panel > p {
   margin: 0;
   color: var(--muted);
-  font-size: 0.92rem;
+  font-size: 0.875rem;
+  text-align: center;
+}
+
+/* Once a value is on screen it owns the panel. Leaving the aiming hint above it
+   competes with the thing the user is trying to read, and the guide in the
+   viewport already says the same thing. */
+.panel:has(.result.show) > p {
+  display: none;
 }
 
 .result {
@@ -163,17 +261,9 @@ video {
   display: block;
 }
 
-.result .label {
-  font-size: 0.7rem;
-  font-weight: 700;
-  letter-spacing: 0.09em;
-  text-transform: uppercase;
-  color: var(--muted);
-}
-
 .result .value {
-  margin-top: 0.2rem;
-  font: 1.05rem/1.4 var(--mono);
+  margin-top: 0.35rem;
+  font: 500 1rem/1.4 var(--mono);
   overflow-wrap: anywhere;
   -webkit-user-select: text;
   user-select: text;
@@ -182,10 +272,26 @@ video {
 }
 
 .result .state {
-  margin-top: 0.35rem;
-  font-size: 0.85rem;
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  margin-top: 0.5rem;
+  font-size: 0.8125rem;
   font-weight: 600;
   color: var(--ok);
+}
+
+.result .state::before {
+  content: "";
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: currentColor;
+  flex: none;
+}
+
+.result .state.pending {
+  color: var(--muted);
 }
 
 .result .state.failed {
@@ -194,32 +300,45 @@ video {
 
 .controls {
   display: flex;
-  gap: 0.5rem;
+  gap: 0.6rem;
   margin-top: 0.9rem;
 }
 
 button {
   flex: 1;
-  padding: 0.8rem 1rem;
-  font: inherit;
-  font-weight: 600;
+  padding: 0.875rem 0.75rem;
+  font: 600 0.875rem/1 var(--sans);
   color: var(--text);
-  background: #222a35;
-  border: 1px solid var(--border);
-  border-radius: 12px;
+  background: var(--raised);
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius);
   cursor: pointer;
   -webkit-tap-highlight-color: transparent;
+  transition:
+    background 120ms ease,
+    border-color 120ms ease;
 }
 
+button:hover {
+  border-color: var(--border-hover);
+}
+
+/* Torch and Confirm are toggles, so "on" has to be unmistakable at arm's length
+   in bad light — a filled button, not a tinted border. */
 button.on {
-  color: #06101f;
-  background: #f2c744;
+  color: var(--accent-ink);
+  background: var(--warn);
   border-color: transparent;
 }
 
 button.primary {
-  color: #06101f;
+  color: var(--accent-ink);
   background: var(--accent);
+  border-color: transparent;
+}
+
+button.primary:hover {
+  background: var(--accent-hover);
   border-color: transparent;
 }
 
@@ -245,6 +364,7 @@ button:focus-visible {
   margin: 0;
   font-size: 1.25rem;
   font-weight: 600;
+  letter-spacing: -0.01em;
 }
 
 .screen p {
@@ -260,25 +380,17 @@ button:focus-visible {
 .paste {
   width: 100%;
   max-width: 20rem;
-  padding: 0.7rem 0.85rem;
-  font: 0.9rem var(--mono);
+  padding: 0.75rem 0.85rem;
+  font: 0.875rem var(--mono);
   color: var(--text);
-  background: var(--panel);
-  border: 1px solid var(--border);
-  border-radius: 10px;
+  background: var(--surface);
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-control);
   -webkit-user-select: text;
   user-select: text;
 }
 
-.error {
-  color: var(--danger);
-}
-
-@media (prefers-reduced-motion: reduce) {
-  *,
-  *::before,
-  *::after {
-    animation-duration: 0.001ms !important;
-    transition-duration: 0.001ms !important;
-  }
+.paste:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
 }

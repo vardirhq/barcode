@@ -95,9 +95,10 @@ function forgetStored(): void {
 }
 
 async function createSession(): Promise<CreateSessionResponse> {
+  // No content-type header: this POST carries no body, and declaring a JSON one
+  // makes Fastify reject the request with 400 before the route ever runs.
   const response = await fetch("/api/session", {
     method: "POST",
-    headers: { "content-type": "application/json" },
     cache: "no-store",
   });
   if (!response.ok) throw new Error(`session_create_failed_${response.status}`);

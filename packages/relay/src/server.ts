@@ -35,6 +35,30 @@ export async function buildServer(config: Config): Promise<BuiltServer> {
     bodyLimit: 8 * 1024,
   });
 
+  /**
+   * Tolerate `content-type: application/json` with an empty body.
+   *
+   * Fastify's default parser rejects that combination with a 400 before any route
+   * runs, and it is an easy shape for a client to send: no endpoint here takes a
+   * request body, so a caller that sets the header out of habit gets a hard
+   * failure it cannot see the reason for. It cost the receiver every session it
+   * ever tried to create. Malformed JSON is still a 400.
+   */
+  app.addContentTypeParser<string>(
+    "application/json",
+    { parseAs: "string" },
+    (_request, body, done) => {
+      if (body.trim() === "") return done(null, undefined);
+      try {
+        done(null, JSON.parse(body) as unknown);
+      } catch {
+        const err = new Error("invalid_json") as Error & { statusCode?: number };
+        err.statusCode = 400;
+        done(err, undefined);
+      }
+    },
+  );
+
   const store = new SessionStore({
     publicOrigin: config.publicOrigin,
     wsUrl: config.wsUrl,

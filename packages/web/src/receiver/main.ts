@@ -13,7 +13,7 @@ import {
   signalArrival,
 } from "./attention.js";
 import { copyText } from "./clipboard.js";
-import { clear, el, formatCountdown } from "../dom.js";
+import { clear, el, formatAge, formatCountdown, formatSymbology } from "../dom.js";
 import { renderQr } from "./qr.js";
 import "./style.css";
 
@@ -24,6 +24,8 @@ interface Scan {
   id: string;
   value: string;
   format: string;
+  /** Local arrival time. Drives the age caption; never sent, never stored. */
+  at: number;
 }
 
 interface StoredSession {
@@ -42,6 +44,12 @@ interface State {
   /** Non-null only while a pairing QR should be on screen. */
   pairUrl: string | null;
   expiresAt: number | null;
+  /**
+   * How much time the countdown started with, so the bar has a denominator.
+   * The relay only ever tells us when a session expires, not how long it was
+   * granted, so "full" is defined as whatever remained when we first heard.
+   */
+  countdownWindowMs: number | null;
   scans: Scan[];
   toast: string;
   message: string;
@@ -54,6 +62,7 @@ const state: State = {
   scannerLabel: undefined,
   pairUrl: null,
   expiresAt: null,
+  countdownWindowMs: null,
   scans: [],
   toast: "",
   message: "",
@@ -63,7 +72,6 @@ const root = document.querySelector<HTMLElement>("#app");
 if (!root) throw new Error("missing #app");
 
 let client: RelayClient | null = null;
-let countdownEl: HTMLElement | null = null;
 /** Set when a scan lands while the tab is backgrounded; copied on focus return. */
 let pendingCopy: string | null = null;
 let selectOnNextRender = false;
@@ -172,6 +180,7 @@ function handleMessage(message: ServerMessage): void {
     case "hello_ok": {
       state.phase = "active";
       state.expiresAt = Date.parse(message.expiresAt);
+      state.countdownWindowMs = Math.max(1000, state.expiresAt - Date.now());
       state.scannerPresent = message.peerConnected;
       // After a refresh we hold no pairing token, and the old one may already be
       // spent. Ask for a fresh one rather than showing a QR that cannot work.
@@ -200,7 +209,12 @@ function handleMessage(message: ServerMessage): void {
       break;
 
     case "scan":
-      acceptScan({ id: message.id, value: message.value, format: message.format });
+      acceptScan({
+        id: message.id,
+        value: message.value,
+        format: message.format,
+        at: Date.now(),
+      });
       return;
 
     case "error":
@@ -296,6 +310,7 @@ async function startFresh(): Promise<void> {
   state.scannerPresent = false;
   state.pairUrl = null;
   state.expiresAt = null;
+  state.countdownWindowMs = null;
   state.toast = "";
   await start();
 }
@@ -349,13 +364,15 @@ function statusRow(): HTMLElement {
   }
   if (state.scannerPresent) {
     return el("p", { class: "status" }, [
-      el("span", { class: "dot dot--ok" }),
+      el("span", { class: "dot dot--ok dot--ring" }),
       el("span", { text: "Scanner connected" }),
     ]);
   }
   if (state.pairUrl) {
+    // Amber, like the other not-ready states. A muted grey dot beside the one
+    // line the user is actually waiting on reads as disabled rather than pending.
     return el("p", { class: "status" }, [
-      el("span", { class: "dot dot--pulse" }),
+      el("span", { class: "dot dot--warn dot--pulse" }),
       el("span", { text: "Waiting for scanner…" }),
     ]);
   }
@@ -363,6 +380,18 @@ function statusRow(): HTMLElement {
     el("span", { class: "dot dot--warn dot--pulse" }),
     el("span", { text: "Scanner disconnected" }),
   ]);
+}
+
+/**
+ * The seven-bar barcode rhythm above the pairing heading. Pure decoration, so it
+ * is hidden from assistive tech — the heading below already says what this is.
+ */
+function barcodeMark(): HTMLElement {
+  return el(
+    "div",
+    { class: "mark", attrs: { "aria-hidden": "true" } },
+    Array.from({ length: 7 }, () => el("i")),
+  );
 }
 
 function scanBlock(scan: Scan): HTMLElement {
@@ -379,10 +408,23 @@ function scanBlock(scan: Scan): HTMLElement {
   // textContent, not innerHTML — see dom.ts.
   textarea.value = scan.value;
 
-
-  return el("section", { attrs: { "aria-live": "polite" } }, [
-    el("p", { class: "label", text: "Last scan" }),
-    textarea,
+  return el("section", { class: "scan", attrs: { "aria-live": "polite" } }, [
+    el("div", { class: "head" }, [
+      el("span", { class: "label", text: "Last scan" }),
+      el("span", { class: "rule" }),
+      // Which symbology, and how long ago — enough to tell this scan apart from
+      // the one before it without reading the value character by character.
+      //
+      // The age ticks once a second inside a live region, so it is hidden from
+      // assistive tech: announcing "3s ago, 4s ago, 5s ago" over and over would
+      // bury the one thing this region exists to announce. The symbology beside
+      // it is static and stays readable.
+      el("span", { class: "meta" }, [
+        document.createTextNode(`${formatSymbology(scan.format)} · `),
+        el("span", { class: "age", attrs: { "aria-hidden": "true" }, text: scanAgeText(scan) }),
+      ]),
+    ]),
+    el("div", { class: "value-frame" }, [textarea]),
     el("div", { class: "actions" }, [
       el("button", {
         class: "primary",
@@ -404,6 +446,10 @@ function scanBlock(scan: Scan): HTMLElement {
   ]);
 }
 
+function scanAgeText(scan: Scan): string {
+  return formatAge(Date.now() - scan.at);
+}
+
 function recentBlock(): HTMLElement | null {
   const rest = state.scans.slice(1);
   if (rest.length === 0) return null;
@@ -423,15 +469,16 @@ function recentBlock(): HTMLElement | null {
   });
 
   return el("section", { class: "recent" }, [
-    el("p", { class: "label", text: "Recent" }),
+    el("div", { class: "head" }, [
+      el("span", { class: "label", text: "Recent" }),
+      el("span", { class: "rule" }),
+    ]),
     el("ol", {}, items),
   ]);
 }
 
 function render(): void {
   clear(root!);
-  countdownEl = null;
-
 
   if (state.phase === "handoff") {
     // Reached only on a handheld with no pairing link. Showing a QR code here
@@ -490,28 +537,43 @@ function render(): void {
 
   if (state.pairUrl) {
     root!.append(
+      barcodeMark(),
       el("h1", { attrs: { id: "heading" }, text: "Connect your scanner" }),
-      el("div", { class: "qr" }, [renderQr(state.pairUrl)]),
       el("p", { text: "Open the scanner on your phone and scan this code." }),
-    );
-  } else if (state.scannerPresent) {
-    root!.append(
-      el("h1", { attrs: { id: "heading" }, text: "Scanner connected" }),
-      state.scannerLabel ? el("p", { text: state.scannerLabel }) : el("span"),
+      // The white plate is a separate element from the QR so the accent halo has
+      // something to sit outside of without encroaching on the quiet zone.
+      el("div", { class: "qr" }, [el("div", { class: "plate" }, [renderQr(state.pairUrl)])]),
+      statusRow(),
     );
   } else {
-    root!.append(
-      el("h1", { attrs: { id: "heading" }, text: "Scanner disconnected" }),
-      el("p", { text: "Waiting for reconnection…" }),
-    );
+    // Once the QR is gone the connection state *is* the headline — there is no
+    // other subject on the page. Rendering it as a heading and again as a status
+    // row underneath says the same four words twice.
+    const status = statusRow();
+    status.setAttribute("id", "heading");
+    status.setAttribute("role", "heading");
+    status.setAttribute("aria-level", "1");
+    root!.append(status);
+
+    if (state.scannerPresent) {
+      if (state.scannerLabel) root!.append(el("p", { class: "device", text: state.scannerLabel }));
+    } else {
+      root!.append(el("p", { text: "Waiting for reconnection…" }));
+    }
   }
 
-  root!.append(statusRow());
-
   if (state.expiresAt !== null) {
-    countdownEl = el("p", { class: "countdown" });
-    root!.append(countdownEl);
-    tickCountdown();
+    root!.append(
+      el("div", { class: "countdown" }, [
+        // The bar is redundant with the text beside it, so it is hidden rather
+        // than announced as a second, less precise copy of the same number.
+        el("div", { class: "track", attrs: { "aria-hidden": "true" } }, [
+          el("div", { class: "fill" }),
+        ]),
+        el("p", { class: "text" }),
+      ]),
+    );
+    tick();
   }
 
   if (latest) {
@@ -560,10 +622,28 @@ function render(): void {
   }
 }
 
-function tickCountdown(): void {
-  if (!countdownEl || state.expiresAt === null) return;
-  const remaining = state.expiresAt - Date.now();
-  countdownEl.textContent = `Session expires in ${formatCountdown(remaining)}`;
+/**
+ * The one-second repaint: the session countdown and the age of the latest scan.
+ *
+ * Both are text nodes inside whatever `render` last produced, so this reaches
+ * for them rather than holding references across renders.
+ */
+function tick(): void {
+  const countdownText = root!.querySelector<HTMLElement>(".countdown .text");
+  if (countdownText && state.expiresAt !== null) {
+    const remaining = Math.max(0, state.expiresAt - Date.now());
+    countdownText.textContent = `Session expires in ${formatCountdown(remaining)}`;
+
+    const fill = root!.querySelector<HTMLElement>(".countdown .fill");
+    if (fill && state.countdownWindowMs !== null) {
+      const fraction = Math.min(1, remaining / state.countdownWindowMs);
+      fill.style.width = `${(fraction * 100).toFixed(1)}%`;
+    }
+  }
+
+  const age = root!.querySelector<HTMLElement>(".scan .age");
+  const latest = state.scans[0];
+  if (age && latest) age.textContent = scanAgeText(latest);
 }
 
 /**
@@ -599,7 +679,7 @@ function looksHandheld(): boolean {
 /** Called by the router in ../main.ts once the receiver role is chosen. */
 export function init(): void {
   mountShell();
-  window.setInterval(tickCountdown, 1000);
+  window.setInterval(tick, 1000);
 
   // A closed tab should not leave the phone paired to a session nobody is watching.
   window.addEventListener("pagehide", () => client?.stop());

@@ -44,6 +44,14 @@ let lastSentValue: string | null = null;
 let lastSentAt = 0;
 let emptyFrames = 0;
 let torchOn = false;
+/**
+ * Scans this session has confirmed delivered. Counts acks, not decodes, for the
+ * same reason the success flash does — a number that includes scans the computer
+ * never received would be the same lie in a quieter voice.
+ *
+ * A plain counter in memory. Nothing about it is persisted; it dies with the page.
+ */
+let deliveredCount = 0;
 
 const confirmBeforeSending = (): boolean =>
   localStorage.getItem(CONFIRM_PREF_KEY) === "true";
@@ -263,6 +271,8 @@ function settlePending(state: "sent" | "failed", note?: string): void {
   pending.state = state;
 
   if (state === "sent") {
+    deliveredCount += 1;
+    updateBar();
     vibrate(30);
     flashHit();
   } else {
@@ -315,10 +325,17 @@ function statusText(): string {
 function updateBar(override?: string): void {
   const text = root!.querySelector<HTMLElement>(".bar .text");
   const dot = root!.querySelector<HTMLElement>(".bar .dot");
+  const count = root!.querySelector<HTMLElement>(".bar .count");
   if (text) text.textContent = override ?? statusText();
   if (dot) {
     dot.className =
       connection === "open" ? "dot dot--ok" : "dot dot--danger dot--pulse";
+  }
+  if (count) {
+    count.textContent =
+      deliveredCount === 0
+        ? ""
+        : `${deliveredCount} ${deliveredCount === 1 ? "scan" : "scans"}`;
   }
 }
 
@@ -337,7 +354,14 @@ function renderResult(): void {
     el("div", { class: "label", text: info.label }),
     el("div", { class: "value", text: info.display }),
     el("div", {
-      class: pending.state === "failed" ? "state failed" : "state",
+      // Green is reserved for an acked scan. "Sending…" and "Ready to send" are
+      // neutral, so a glance at the colour alone can never read as delivered.
+      class:
+        pending.state === "failed"
+          ? "state failed"
+          : pending.state === "sent"
+            ? "state"
+            : "state pending",
       text:
         pending.state === "sent"
           ? "Sent"
@@ -481,11 +505,20 @@ function render(): void {
       el("span", { class: "dot dot--ok" }),
       el("span", { class: "text", text: statusText() }),
       el("span", { class: "spacer" }),
+      el("span", { class: "count" }),
     ]),
     el("div", { class: "viewport" }, [
       video,
-      el("div", { class: "reticle" }),
+      el("div", { class: "reticle", attrs: { "aria-hidden": "true" } }, [
+        el("span", { class: "corner tl" }),
+        el("span", { class: "corner tr" }),
+        el("span", { class: "corner bl" }),
+        el("span", { class: "corner br" }),
+        el("span", { class: "sweep" }),
+      ]),
       el("div", { class: "flash" }),
+      // Decoration on a state the panel below also states in words.
+      el("div", { class: "check", attrs: { "aria-hidden": "true" }, text: "✓" }),
     ]),
     el("div", { class: "panel" }, [
       el("p", { text: "Point the camera at a barcode or QR code" }),
@@ -538,17 +571,17 @@ function setMeta(name: string, content: string): void {
 }
 
 /**
- * The shell in index.html is role-neutral and stays zoomable for the receiver.
- * The scanner is a full-bleed camera view, so it pins the scale and goes dark
+ * The shell in index.html stays zoomable for the receiver. The scanner is a
+ * full-bleed camera view where pinch-zoom fights aiming, so it pins the scale
  * here rather than forcing that on every visitor.
+ *
+ * Colour scheme and theme colour are already dark in the shell — both roles are.
  */
 function mountShell(): void {
   setMeta(
     "viewport",
     "width=device-width, initial-scale=1, maximum-scale=1, viewport-fit=cover",
   );
-  setMeta("color-scheme", "dark");
-  setMeta("theme-color", "#0b0e13");
 }
 
 /** Called by the router in ../main.ts once the scanner role is chosen. */

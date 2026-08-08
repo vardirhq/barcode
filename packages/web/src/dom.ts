@@ -48,3 +48,31 @@ export function formatCountdown(msRemaining: number): string {
   const seconds = total % 60;
   return `${minutes}:${String(seconds).padStart(2, "0")}`;
 }
+
+/**
+ * How long ago a scan landed, at one significant unit.
+ *
+ * Coarse on purpose. This answers "is what I am looking at the code I just
+ * scanned, or the one before it?" — a question that never needs a precise
+ * answer, and asking for one would mean a faster repaint for no gain.
+ */
+export function formatAge(msElapsed: number): string {
+  const seconds = Math.max(0, Math.floor(msElapsed / 1000));
+  if (seconds < 5) return "just now";
+  if (seconds < 60) return `${seconds}s ago`;
+  const minutes = Math.floor(seconds / 60);
+  if (minutes < 60) return `${minutes}m ago`;
+  return `${Math.floor(minutes / 60)}h ago`;
+}
+
+/**
+ * A symbology name for display: `CODE_128` reads as `CODE 128`.
+ *
+ * Presentation only. The decoder already normalised these to a canonical
+ * upper-snake form, and the relay caps the field at 32 characters, but this is
+ * still a value that arrived over the wire — it goes to `textContent` like
+ * everything else, never into markup.
+ */
+export function formatSymbology(format: string): string {
+  return format.replace(/_/g, " ");
+}

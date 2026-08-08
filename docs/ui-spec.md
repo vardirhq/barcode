@@ -3,17 +3,42 @@
 ## Visual direction
 
 The product should feel like a utility, not a SaaS platform. Closer to pairing a
-Bluetooth device than to signing into a dashboard.
+Bluetooth device than to signing into a dashboard. The reference point is a piece of
+shop-floor instrumentation: dark, legible, and honest about what it is doing.
 
 Avoid: large gradients, marketing sections, sidebars, navigation, account avatars,
 subscription UI, decorative illustrations, onboarding tours.
 
 Principles: generous whitespace, centred content, high-contrast QR, one restrained accent
-colour, unmistakable connection states, large readable scan values, subtle animation,
-excellent dark mode.
+colour, unmistakable connection states, large readable scan values, subtle animation.
 
 The phone scanner prioritises the camera. UI chrome stays minimal so the user can aim
 immediately.
+
+### Palette and type
+
+Both roles are **dark only**. The receiver is read at a service counter beside a phone
+holding a camera preview, and a white page next to that is glare. The colour scheme is
+declared in the HTML shell so the first paint is never a white flash.
+
+The ground is a warm near-black (`#0b0a09`) rather than a blue-black: under the yellow
+strip lighting these rooms actually have, a cool grey page reads as broken.
+
+One accent — violet `#8b6bff` — and it is spent on exactly two things: the pairing
+affordance, and the scan value the technician came for. Using it anywhere else makes both
+of them quieter. Green means delivered and nothing else. Amber means not-ready.
+
+Two typefaces, self-hosted, split by role rather than by size:
+
+- **Space Grotesk** for chrome — headings, buttons, prose.
+- **JetBrains Mono** for anything the technician reads back — scan values, symbology
+  names, the countdown, the address to type on the other machine, keycaps.
+
+The tokens live in `packages/web/src/theme.css` and both roles import it. Fonts are
+served from our own origin; see `packages/web/src/fonts/README.md` for why that is not
+negotiable and how to refresh them.
+
+The only ornament anywhere is a seven-bar barcode rhythm above the pairing heading.
 
 ---
 
@@ -36,10 +61,17 @@ A single centred card. No navigation, no footer links beyond a small privacy not
       and scan this code.
 
       Waiting for scanner…
+      ────────────────
      Session expires in 9:42
 ```
 
-The countdown is subtle — secondary text, not a progress bar racing to zero.
+The countdown stays subtle: mono secondary text, with a hairline track above it that
+drains as the session runs down. Muted grey, never the accent and never a warning colour
+— a session ending is routine, not an alarm. The bar is decorative and `aria-hidden`; the
+text beside it is what carries the meaning.
+
+Because the relay only ever says *when* a session expires, never how long it was granted,
+"full" is defined as whatever remained the first time we heard.
 
 ## State: connected
 
@@ -59,12 +91,16 @@ the technician works.
 The device label is optional and only shown if the scanner supplied one. The page should
 feel *ready*, not empty — the connection indicator carries the weight.
 
+Once the QR is gone the connection state **is** the heading — there is no other subject
+on the page. Do not render it as a heading and again as a status line underneath; that
+prints the same four words twice.
+
 ## State: scan received
 
 The value is the primary focus of the page.
 
 ```
-            Last scan
+  LAST SCAN ──────────── CODE 128 · 2s ago
 
   ┌─────────────────────────────┐
   │  ABCD-EFGH-IJKL-MNOP        │
@@ -78,6 +114,13 @@ The value is the primary focus of the page.
    3  SN-99120X               copy
 ```
 
+- The caption carries the symbology and how long ago the scan landed, so two similar
+  codes in a row can be told apart without reading the value character by character. The
+  age is coarse on purpose — one unit, `just now` under five seconds.
+- The value frame is the only element on the page wearing the accent three ways: edge,
+  glow, and a bar down the left. It is the reason the page exists.
+- The auto-selection is styled deliberately, since that selection is the primary copy
+  affordance and must not look like a stray drag.
 - Monospace, large. Long values wrap gracefully rather than shrinking.
 - Recent list holds the last five scans of the session, memory only, gone when the
   session ends.
@@ -190,11 +233,11 @@ or suspicious.
 
 ```
   ┌─────────────────────────┐
-  │  ● Computer connected   │
+  │  ● Computer connected   14 scans │
   ├─────────────────────────┤
-  │                         │
+  │       ┌         ┐       │
   │    [ camera preview ]   │
-  │       (most of screen)  │
+  │       └         ┘       │
   │                         │
   ├─────────────────────────┤
   │ Point at a barcode      │
@@ -203,7 +246,15 @@ or suspicious.
 ```
 
 Scanning should work across most of the frame; any guide rectangle is a hint, not a
-constraint.
+constraint. It is drawn as four corner brackets rather than a closed box, precisely so it
+does not imply the code has to sit inside it. A line sweeps the guide while the decoder is
+sampling — which it genuinely is — and stops on a hit so it never overlaps the success
+flash.
+
+The scan counter is the number of scans this session has had **acked**, not decoded, for
+the same reason the success flash is. It is a counter in memory, shown only once it is
+above zero, and it dies with the page. It exists so the technician can tell at a glance
+that the last few scans really landed.
 
 On a successful scan: vibrate briefly, flash a success state, show the decoded value and
 its recognised category, send, then return to ready. Optimise for repeated scans — the
@@ -219,6 +270,14 @@ scan matters, but automatic is the default for the support workflow.
 The success indicator must reflect the `scan_ack` from the relay, not local decode. A
 green flash for a value the PC never received is the worst possible lie this product could
 tell.
+
+This is a rule about colour as well as timing. Green is reserved for an acked scan, so
+`Sending…` and `Ready to send` are neutral — a glance at the colour alone must never read
+as delivered. On an ack the guide turns green, the frame flashes, a check mark pops in the
+middle of where the user is already looking, and the panel says `Sent`; the mark is
+decoration on a state the text states outright, never the only cue.
+
+Once a value is on screen it owns the bottom panel and the aiming hint gives way to it.
 
 ## Duplicate protection
 

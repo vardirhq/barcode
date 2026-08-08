@@ -32,7 +32,7 @@ interface StoredSession {
   wsUrl: string;
 }
 
-type Phase = "creating" | "active" | "ended" | "fatal";
+type Phase = "handoff" | "creating" | "active" | "ended" | "fatal";
 
 interface State {
   phase: Phase;
@@ -433,6 +433,35 @@ function render(): void {
   countdownEl = null;
 
 
+  if (state.phase === "handoff") {
+    // Reached only on a handheld with no pairing link. Showing a QR code here
+    // would be a dead end: the thing meant to scan it is the device already
+    // looking at it. So explain the handoff instead, and do not create a session
+    // — one nobody can pair to just burns the per-IP create limit.
+    root!.append(
+      el("h1", { attrs: { id: "heading" }, text: "Start on the computer" }),
+      el("p", {
+        text: "This page receives scans, so it belongs on the computer you want to paste into.",
+      }),
+      el("p", { class: "label", text: "On that computer, open" }),
+      el("p", { class: "origin", text: location.host }),
+      el("p", {
+        class: "hint",
+        text: "Then scan the QR code it shows with this phone.",
+      }),
+      el("div", { class: "actions" }, [
+        // The device guess can be wrong — a tablet at a counter, a phone in
+        // desktop mode, a browser reporting an odd viewport. One tap out of it.
+        el("button", {
+          class: "link",
+          text: "Use this device to receive scans anyway",
+          on: { click: () => void startFresh() },
+        }),
+      ]),
+    );
+    return;
+  }
+
   if (state.phase === "creating") {
     root!.append(
       el("h1", { attrs: { id: "heading" }, text: "Starting session…" }),
@@ -546,27 +575,25 @@ function mountShell(): void {
   if (!root) return;
   root.classList.add("card");
   root.setAttribute("aria-labelledby", "heading");
-
-  // Device type decides *copy*, never the role — and it is asked as a capability
-  // question, not by sniffing the user agent. Someone who typed the URL on their
-  // phone has landed on the receiver, which has nothing to paste into; say so
-  // instead of leaving them staring at a QR code they cannot scan with the same
-  // device. Appended to the body, so a re-render does not wipe it.
-  if (matchMedia("(max-width: 560px) and (pointer: coarse)").matches) {
-    document.body.append(
-      el("p", {
-        class: "footnote",
-        text: "On a phone? Open this page on the computer instead, then scan its QR code with this phone.",
-      }),
-    );
-  }
-
   document.body.append(
     el("p", {
       class: "footnote",
       text: "Scans are relayed, never stored. Closing this page ends the session.",
     }),
   );
+}
+
+/**
+ * Whether this looks like a device that should be scanning rather than
+ * receiving.
+ *
+ * A capability query, not a user-agent test, and it decides *which screen to
+ * open on* — never the role. The role still comes from the pairing fragment
+ * alone. A wrong guess costs one tap on the escape hatch in the handoff screen,
+ * so this is allowed to be approximate.
+ */
+function looksHandheld(): boolean {
+  return matchMedia("(max-width: 560px) and (pointer: coarse)").matches;
 }
 
 /** Called by the router in ../main.ts once the receiver role is chosen. */
@@ -576,6 +603,16 @@ export function init(): void {
 
   // A closed tab should not leave the phone paired to a session nobody is watching.
   window.addEventListener("pagehide", () => client?.stop());
+
+  // A handheld that arrived without a pairing link cannot use this page: the
+  // device meant to scan the QR is the one already looking at it. Show the
+  // handoff instead of a session nobody can pair to. A stored session means the
+  // user already chose to receive here, so it is honoured without asking again.
+  if (looksHandheld() && readStored() === null) {
+    state.phase = "handoff";
+    render();
+    return;
+  }
 
   void start();
 }

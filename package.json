@@ -5,17 +5,16 @@
   "workspaces": [
     "packages/protocol",
     "packages/relay",
-    "packages/receiver",
-    "packages/scanner-web"
+    "packages/web"
   ],
   "engines": {
     "node": ">=22"
   },
   "scripts": {
-    "build": "npm run build -w @barcode/protocol && npm run build -w @barcode/receiver && npm run build -w @barcode/scanner-web && npm run build -w @barcode/relay",
+    "build": "npm run build -w @barcode/protocol && npm run build -w @barcode/web && npm run build -w @barcode/relay",
     "dev": "npm run dev -w @barcode/relay",
     "test": "npm run test -w @barcode/relay",
-    "typecheck": "tsc --build --force && npm run typecheck -w @barcode/receiver && npm run typecheck -w @barcode/scanner-web",
+    "typecheck": "tsc --build --force && npm run typecheck -w @barcode/web",
     "start": "node packages/relay/dist/main.js"
   },
   "devDependencies": {

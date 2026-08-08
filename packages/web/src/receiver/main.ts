@@ -13,7 +13,7 @@ import {
   signalArrival,
 } from "./attention.js";
 import { copyText } from "./clipboard.js";
-import { clear, el, formatCountdown } from "./dom.js";
+import { clear, el, formatCountdown } from "../dom.js";
 import { renderQr } from "./qr.js";
 import "./style.css";
 
@@ -536,9 +536,45 @@ function tickCountdown(): void {
   countdownEl.textContent = `Session expires in ${formatCountdown(remaining)}`;
 }
 
-window.setInterval(tickCountdown, 1000);
+/**
+ * The shell in index.html is role-neutral, so the receiver applies its own
+ * chrome here. The footnote copy is deliberately not in the HTML: "closing this
+ * page ends the session" is true of the computer and wrong on the phone.
+ */
+function mountShell(): void {
+  if (!root) return;
+  root.classList.add("card");
+  root.setAttribute("aria-labelledby", "heading");
 
-// A closed tab should not leave the phone paired to a session nobody is watching.
-window.addEventListener("pagehide", () => client?.stop());
+  // Device type decides *copy*, never the role — and it is asked as a capability
+  // question, not by sniffing the user agent. Someone who typed the URL on their
+  // phone has landed on the receiver, which has nothing to paste into; say so
+  // instead of leaving them staring at a QR code they cannot scan with the same
+  // device. Appended to the body, so a re-render does not wipe it.
+  if (matchMedia("(max-width: 560px) and (pointer: coarse)").matches) {
+    document.body.append(
+      el("p", {
+        class: "footnote",
+        text: "On a phone? Open this page on the computer instead, then scan its QR code with this phone.",
+      }),
+    );
+  }
 
-void start();
+  document.body.append(
+    el("p", {
+      class: "footnote",
+      text: "Scans are relayed, never stored. Closing this page ends the session.",
+    }),
+  );
+}
+
+/** Called by the router in ../main.ts once the receiver role is chosen. */
+export function init(): void {
+  mountShell();
+  window.setInterval(tickCountdown, 1000);
+
+  // A closed tab should not leave the phone paired to a session nobody is watching.
+  window.addEventListener("pagehide", () => client?.stop());
+
+  void start();
+}

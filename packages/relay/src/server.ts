@@ -3,7 +3,11 @@ import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import fastifyStatic from "@fastify/static";
 import Fastify, { type FastifyInstance } from "fastify";
-import { SESSION_CREATES_PER_IP_PER_HOUR, SWEEP_INTERVAL_MS } from "@barcode/protocol";
+import {
+  SCANNER_PATH,
+  SESSION_CREATES_PER_IP_PER_HOUR,
+  SWEEP_INTERVAL_MS,
+} from "@barcode/protocol";
 import type { Config } from "./config.js";
 import { log } from "./log.js";
 import { WindowedCounter } from "./rate-limit.js";
@@ -13,8 +17,7 @@ import { attachWebSocketServer } from "./ws.js";
 const here = dirname(fileURLToPath(import.meta.url));
 const repoRoot = resolve(here, "../../..");
 
-const RECEIVER_DIST = join(repoRoot, "packages/receiver/dist");
-const SCANNER_DIST = join(repoRoot, "packages/scanner-web/dist");
+const WEB_DIST = join(repoRoot, "packages/web/dist");
 
 export interface BuiltServer {
   app: FastifyInstance;
@@ -93,7 +96,7 @@ export async function buildServer(config: Config): Promise<BuiltServer> {
   });
 
   if (config.serveStatic) {
-    await registerStatic(app);
+    await registerStatic(app, config.staticRoot ?? WEB_DIST);
   }
 
   await app.ready();
@@ -118,25 +121,27 @@ export async function buildServer(config: Config): Promise<BuiltServer> {
 }
 
 /**
- * The receiver is served at `/`, the phone scanner at `/p/`. The scanner build
- * uses `/p/` as its Vite base so the two asset trees cannot collide.
+ * One app, one asset tree, served at both `/` and `/p/`. Which role the page
+ * takes is decided in the browser from the pairing fragment — the relay cannot
+ * see it, and deliberately does not need to.
+ *
+ * `/p/` survives as the pairing-QR path for one reason: the Phase 1 Android app
+ * registers an intent filter on it, and a filter on the site root would hijack
+ * every visit to the origin, including someone opening the receiver on an
+ * Android tablet. See docs/architecture.md#single-entry-point.
+ *
+ * Both paths return the same index.html rather than redirecting, so nothing
+ * depends on a browser re-applying the URL fragment across a 3xx.
  */
-async function registerStatic(app: FastifyInstance): Promise<void> {
-  if (existsSync(RECEIVER_DIST)) {
-    await app.register(fastifyStatic, { root: RECEIVER_DIST, prefix: "/" });
-  } else {
-    log.warn("static_missing", { reason: "receiver_dist" });
+async function registerStatic(app: FastifyInstance, root: string): Promise<void> {
+  if (!existsSync(root)) {
+    log.warn("static_missing", { reason: "web_dist" });
+    return;
   }
 
-  if (existsSync(SCANNER_DIST)) {
-    await app.register(fastifyStatic, {
-      root: SCANNER_DIST,
-      prefix: "/p/",
-      decorateReply: false,
-    });
-    // `/p` without the trailing slash is what the pairing QR actually encodes.
-    app.get("/p", async (_request, reply) => reply.redirect("/p/", 301));
-  } else {
-    log.warn("static_missing", { reason: "scanner_dist" });
+  await app.register(fastifyStatic, { root, prefix: "/" });
+
+  for (const path of [SCANNER_PATH, `${SCANNER_PATH}/`]) {
+    app.get(path, async (_request, reply) => reply.sendFile("index.html"));
   }
 }

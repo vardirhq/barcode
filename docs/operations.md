@@ -11,7 +11,7 @@ One host runs two containers:
 - **caddy** — TLS termination and reverse proxy, ports 80/443.
 - **relay** — the Node process, listening on 3000, not exposed publicly.
 
-The relay serves the receiver at `/` and the phone scanner at `/p/` from static
+The relay serves one app at both `/` and `/p/` from static
 files baked into the image. There is no database, no cache, and no volume holding
 application data — session state is in the relay's memory and dies with it.
 

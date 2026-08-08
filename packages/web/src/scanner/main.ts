@@ -6,7 +6,7 @@ import {
 } from "@barcode/protocol";
 import { recognise } from "./content.js";
 import { createDecoder, type Decoder } from "./decoder.js";
-import { el } from "./dom.js";
+import { el } from "../dom.js";
 import "./style.css";
 
 /** Ignore a repeat of the same value for this long after sending it. */
@@ -527,12 +527,41 @@ function render(): void {
   renderResult();
 }
 
-// Releasing the camera when the page goes away matters on a phone: a live
-// capture indicator on someone's device after they think they are done is both
-// a battery drain and a trust problem.
-window.addEventListener("pagehide", () => {
-  client?.stop();
-  stopScanning();
-});
+function setMeta(name: string, content: string): void {
+  let tag = document.querySelector<HTMLMetaElement>(`meta[name="${name}"]`);
+  if (!tag) {
+    tag = document.createElement("meta");
+    tag.name = name;
+    document.head.append(tag);
+  }
+  tag.content = content;
+}
 
-void start();
+/**
+ * The shell in index.html is role-neutral and stays zoomable for the receiver.
+ * The scanner is a full-bleed camera view, so it pins the scale and goes dark
+ * here rather than forcing that on every visitor.
+ */
+function mountShell(): void {
+  setMeta(
+    "viewport",
+    "width=device-width, initial-scale=1, maximum-scale=1, viewport-fit=cover",
+  );
+  setMeta("color-scheme", "dark");
+  setMeta("theme-color", "#0b0e13");
+}
+
+/** Called by the router in ../main.ts once the scanner role is chosen. */
+export function init(): void {
+  mountShell();
+
+  // Releasing the camera when the page goes away matters on a phone: a live
+  // capture indicator on someone's device after they think they are done is both
+  // a battery drain and a trust problem.
+  window.addEventListener("pagehide", () => {
+    client?.stop();
+    stopScanning();
+  });
+
+  void start();
+}

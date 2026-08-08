@@ -55,11 +55,23 @@ export interface HelloMessage {
   label?: string;
 }
 
+/**
+ * `format` for a value the user captured as printed text rather than decoded
+ * from a symbology.
+ *
+ * Reserved: no barcode format normalises to it, so a receiver can always tell a
+ * transcription apart from a decode. That distinction is the point — a decode is
+ * exact, a transcription was read off a camera frame and confirmed by a human.
+ * See docs/product-overview.md#text-capture-ocr.
+ */
+export const OCR_FORMAT = "OCR_TEXT";
+
 export interface ScanMessage {
   type: "scan";
   /** Client-generated UUID. Correlates the ack and makes retries idempotent. */
   id: string;
   value: string;
+  /** A canonical symbology name, or `OCR_FORMAT` for captured text. */
   format: string;
   ts: string;
 }

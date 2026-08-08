@@ -17,8 +17,13 @@ quietly working around it.
    reach a server log or a `Referer` header.
 4. **Send the raw decode.** No trimming, case changes, or hyphen stripping unless the user
    explicitly enabled a transformation. Silently altering a product key is a data-loss bug.
+   For captured text there is no encoded original, so the rule becomes: what the phone
+   displays as a candidate is byte-for-byte what it sends. Never insert a step between
+   the two.
 5. **Success feedback follows the ack.** The phone shows a scan as delivered only after
    `scan_ack`, never on local decode.
+   Text capture never sends on its own, either. A transcription is a reading, not a
+   decode, so a human taps the line that goes over the wire.
 6. **One scanner per session.** The `pairToken` is single-use. This is the main mitigation
    against the injection threat, not a nicety.
 7. **No third-party scripts on the receiver page.** Anything loaded there can read scanned
@@ -34,5 +39,8 @@ quietly working around it.
   a log call.
 - The receiver has roughly five states — see [docs/ui-spec.md](docs/ui-spec.md). Model
   them explicitly rather than deriving UI from a pile of booleans.
+- `packages/web/public/ocr/` is generated from `node_modules` on every build and is
+  git-ignored. Do not commit it, and do not point the recognition engine at its default
+  CDN — see [docs/architecture.md](docs/architecture.md#the-ocr-assets).
 - When adding a feature, check it against the out-of-scope list in
   [docs/roadmap.md](docs/roadmap.md#explicitly-out-of-scope) before building it.

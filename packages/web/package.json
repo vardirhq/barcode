@@ -4,16 +4,21 @@
   "private": true,
   "type": "module",
   "scripts": {
+    "prebuild": "node scripts/copy-ocr-assets.mjs",
     "build": "vite build",
+    "predev": "node scripts/copy-ocr-assets.mjs",
     "dev": "vite",
     "typecheck": "tsc --noEmit"
   },
   "dependencies": {
     "@barcode/protocol": "*",
     "qrcode-generator": "^1.4.4",
+    "tesseract.js": "^7.0.0",
     "zxing-wasm": "^3.1.2"
   },
   "devDependencies": {
+    "@tesseract.js-data/eng": "^1.0.0",
+    "tesseract.js-core": "^7.0.0",
     "typescript": "^5.7.2",
     "vite": "^6.0.7"
   }

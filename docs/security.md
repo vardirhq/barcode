@@ -56,6 +56,10 @@ Mitigations, in order of importance:
    sync" and "auto-type" are on the permanent out-of-scope list — they would convert this
    from a visible anomaly into a silent compromise.
 
+A captured line of text is attacker-influenced in exactly the same way a decoded barcode
+is, and is handled identically: `textContent` everywhere, never parsed as markup, and
+never sent without the human tap that chose it.
+
 ### Shoulder-surfing the QR
 
 The pairing QR is displayed on the customer's screen in a public retail space. It can be
@@ -128,6 +132,16 @@ Rules that hold even in development builds:
 - Scanned values are held only until acked, then dropped from any UI buffer beyond the
   last-scan display.
 - No scan history persisted to disk.
+- **Text capture is entirely on-device.** The captured frame is drawn to a canvas, read
+  once, and dropped when the call returns. No image is uploaded, and no recognition
+  request leaves the phone. The engine is either the browser's own or a WASM build served
+  from our origin — see [architecture.md](architecture.md#the-ocr-assets).
+- The recognition engine and its language model may be cached by the browser, as any
+  static asset is. That is a program, not content: nothing derived from a captured frame
+  or a scanned value is ever written anywhere.
+- The engine reports progress and error events. Only its `status` name and numeric
+  `progress` are read, and its error handler is deliberately empty — an engine string
+  could carry something it read, and the logging rules above hold for the phone too.
 - Camera permission is requested at first use with a plain explanation, not on launch
   before context exists.
 - Preferences (sound, vibration, auto-send) may persist. Session credentials and scanned

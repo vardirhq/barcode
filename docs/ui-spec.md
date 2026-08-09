@@ -295,44 +295,49 @@ until the user acts.
   ┌─────────────────────────────┐
   │  ● Computer connected  3 scans │
   ├─────────────────────────────┤
-  │ ┌─                       ─┐ │
-  │ │ VK7JG-NPHTM-C97JM-9MPGT │ │   ← the band. only this is read
-  │ └─                       ─┘ │
+  │ ┌─────────────────────────┐ │
+  │ │ BIOLA TROPISK 1500G  15%│ │   ← the photo, zoomed to its text,
+  │ │ FAXE KONDI 0.33LX    15%│ │     every line found boxed and tappable
+  │ │ RIFLA TRIPPEL PAPRIK 15%│ │
+  │ │ MENTOS FRUKT 37.5G   15%│ │
+  │ └─────────────────────────┘ │
   ├─────────────────────────────┤
   │        [ Codes | Text ]     │
   │                             │
-  │  TAP THE VALUE TO SEND      │
-  │  ┌───────────────────────┐  │
-  │  │ VK7JG-NPHTM-C97JM…  3/3│ │
-  │  │ VK7JG -NPHTM-C97JM… 1/3│ │
-  │  └───────────────────────┘  │
-  │      [ Capture again ]      │
+  │  Tap the line you want      │
+  │        [ New photo ]        │
   │                             │
   │  [ Light ] [ Confirm ] [ ✕ ]│
   └─────────────────────────────┘
 ```
 
-### The band
+### Photograph first, pick afterwards
 
-Text capture reads **one strip of the frame, not the frame**. The brackets are a boundary,
-not a hint — the opposite of the corner guide used for codes, which is why the two are
-never on screen together.
+Text capture does **not** ask the user to line anything up. Photograph the label, and the
+phone marks every line it found; tap the one you want.
 
-The strip is full width and about a seventh of the frame height. Full width because a
-product key is wide; short because reading assumes a single line, so a band loose enough
-to admit the line below turns a readable key into two overlapping ones.
+An earlier version put a band across the preview and read only what was inside it. It was
+the wrong shape for the job. Lining a single line up inside a guide is hardest exactly
+when the print is small and the phone is far away — which is when text capture is wanted
+at all — and the failure was silent and total: told an image is one line when it is five,
+the engine returns nothing, so a photograph of a receipt came back "No text found".
 
-The drawn rectangle and the cropped region come from one constant, `CAPTURE_BAND`. They
-are never allowed to differ — not even by a forgiving margin that reads slightly more than
-the brackets promise. A line clipped by the band is something the user can see and
-correct; a band that quietly reads more than it shows is the phone lying about what it saw.
+Pointing at a line on a picture is a better instruction than aiming a camera at one.
 
-Because the band must be visible in full, text mode gives up the full-bleed preview: it
-keeps the frame's whole width and shows a slice of its height. Under the `cover` fill used
-for codes, both ends of a wide key sit outside the preview and the user cannot see what
-they are framing. The screen this frees goes to the candidate list.
+**Two passes, for two different jobs.** The first reads the whole photo at once: enough to
+find the lines and mark them, not enough to trust a product key from. Tapping a line
+crops it and reads it several times over at different scales — the close read that used to
+be spent on a guessed-at band, now spent on the line the user actually asked for.
 
-### Focus
+**A box is a promise about where text is.** Each one is drawn over the pixels it was read
+from, from the same numbers that crop it, and both are re-derived whenever the viewport
+changes size. A box drawn anywhere but over its own text would be worse than drawing none.
+
+Once there is a photo it takes the whole column and is zoomed to the text it found. A
+landscape frame letterboxed into a portrait viewport uses about a third of the screen and
+leaves receipt lines a few pixels tall; the margins of the label do not need the space.
+
+### Focus and zoom
 
 **Tap the preview to focus there**, in either mode. A ring is drawn where the finger
 landed, so the tap is visibly doing something even on a device that ignores the request.
@@ -340,40 +345,48 @@ landed, so the tap is visibly doing something even on a device that ignores the 
 This is not a nicety. Continuous autofocus hunts on a flat label with little contrast, and
 for a product key the difference between focused and nearly-focused is not a harder read —
 it is a different string. The camera also asks for continuous autofocus explicitly at open
-rather than trusting the device default, and text capture raises the stream resolution,
-since every pixel in the band is a pixel of glyph.
+rather than trusting the device default, and text capture raises the stream resolution.
+
+**Zoom steps appear where the lens has zoom.** A phone cannot focus closer than ten or
+fifteen centimetres, so filling the frame with small print by moving nearer runs out of
+focus before it runs out of room. Zooming from further back is the way out. The control is
+absent, not disabled, on a lens without it.
 
 ### States
 
 The states, in order:
 
-1. **Ready** — `Fit one line inside the brackets, then capture`, with one primary
-   **Capture text** button.
-2. **Reading** — the preview freezes on the captured frame, so what the engine read and
-   what the user is looking at are the same picture.
-3. **Candidates** — what the reads produced, monospace, best first, each one a tap target.
+1. **Ready** — `Photograph the label — you pick the line afterwards`, with one primary
+   **Capture** button, and zoom steps if the lens has them.
+2. **Reading the label** — the preview freezes on the captured frame while the first pass
+   runs, so what the user is looking at is the picture that was read.
+3. **Picking** — every line found is boxed on the photo. `Tap the line you want`.
+4. **Reading that line** — the tapped box stays highlighted while the close read runs.
+5. **Candidates** — what the close read produced, monospace, best first, each a tap target.
 
    Beside each is **how many of the reads produced that exact string** — `3/3`, `1/3`.
-   The band is read several times at different scales, and independent reads landing on
+   The line is read several times at different scales, and independent reads landing on
    the same characters is a far better guide than the engine's own confidence score,
    which it reports just as brightly for a line it got wrong. Anything short of unanimous
    is amber. Never green: green means delivered.
 
    It flags, it never filters or reorders away. A long random product key is both the
    string the engine is least sure of and the one the technician most needs.
-4. **Nothing consistent** — when no candidate was produced more than once there is no
-   agreement to rank on and the list is guesswork, so the panel says so and points at the
-   three things that fix it: fill the brackets, tap to focus, capture again.
-5. **Nothing found** — `No text found. Move closer, hold steady, and try again.`
-6. **Preparing** — the first use on a browser without native text detection downloads an
+6. **Read differently every time** — when no candidate was produced more than once there
+   is no agreement to rank on and the list is guesswork, so the panel says so and asks for
+   a closer photo of that line.
+7. **Nothing found** — `No text found. Fill more of the frame with the label, tap to
+   focus, and try again.`
+8. **Preparing** — the first use on a browser without native text detection downloads an
    engine, with a percentage. Honest about the wait rather than a spinner over nothing.
 
-**Tapping a line is the send.** There is no separate Send button in the default path and
-no edit field: what is on screen is byte-for-byte what goes over the wire. `Confirm
+**Tapping a candidate is the send.** There is no separate Send button in the default path
+and no edit field: what is on screen is byte-for-byte what goes over the wire. `Confirm
 before sending` applies here as it does to codes.
 
 Delivery feedback is identical to a barcode scan, including the green flash gated on
-`scan_ack`. The candidate list stays up afterwards, so a mis-tap is one tap to correct.
+`scan_ack`. The photo and its boxes stay up afterwards, so sending a second line off the
+same label — or correcting a mis-tap — costs one tap, not another photograph.
 
 If text capture cannot start at all, it says so plainly and offers **Try again**. It is
 the fallback mode; a dead end in it must never look like the scanner itself has broken.

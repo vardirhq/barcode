@@ -33,15 +33,22 @@ const PREVIEW_HEIGHT = 1080;
  */
 const MAX_CAPTURE_WIDTH = 2560;
 
+/** Zoom steps offered, in multiples of the lens's own minimum. */
+const ZOOM_STEPS = [1, 1.5, 2, 3, 4, 6];
+
 export interface Camera {
   readonly stream: MediaStream;
   readonly canTorch: boolean;
   readonly canFocus: boolean;
+  /** Zoom factors this lens supports, `[1]` when it has no zoom at all. */
+  readonly zoomSteps: number[];
   setTorch(on: boolean): Promise<boolean>;
   /** Focus on a point in normalised 0–1 frame coordinates. */
   focusAt(x: number, y: number): Promise<boolean>;
   /** Hand focus back to the lens after a tap has pinned it. */
   focusContinuously(): Promise<void>;
+  /** Set zoom as a multiple of the lens minimum. Returns what was applied. */
+  setZoom(factor: number): Promise<number>;
   /** Raise the stream to the sharpest mode the device offers, once. */
   raiseResolution(): Promise<void>;
   stop(): void;
@@ -92,10 +99,26 @@ export async function openCamera(): Promise<Camera> {
 
   let raised = false;
 
+  /**
+   * Optical or sensor zoom, where the lens has it.
+   *
+   * This is the answer to small print that autofocus cannot cope with. Phones
+   * have a minimum focus distance of ten or fifteen centimetres, so filling the
+   * band with one line of a receipt by moving closer runs out of focus before it
+   * runs out of room. Zooming from further back keeps the subject in focus and
+   * still fills the band.
+   */
+  const zoom = capabilities.zoom;
+  const zoomSteps =
+    zoom && zoom.max > zoom.min
+      ? ZOOM_STEPS.filter((step) => zoom.min * step <= zoom.max)
+      : [1];
+
   return {
     stream,
     canTorch: capabilities.torch === true,
     canFocus,
+    zoomSteps,
 
     async setTorch(on) {
       return tryConstraints(track, { torch: on });
@@ -119,6 +142,22 @@ export async function openCamera(): Promise<Camera> {
       if (focusModes.includes("continuous")) {
         await tryConstraints(track, { focusMode: "continuous" });
       }
+    },
+
+    async setZoom(factor) {
+      if (!zoom || zoom.max <= zoom.min) return 1;
+
+      const wanted = Math.min(zoom.max, Math.max(zoom.min, zoom.min * factor));
+      // Devices report a step; landing between two of them is rejected outright
+      // on some of them rather than rounded.
+      const step = zoom.step > 0 ? zoom.step : 0.1;
+      const snapped = Math.min(
+        zoom.max,
+        zoom.min + Math.round((wanted - zoom.min) / step) * step,
+      );
+
+      if (!(await tryConstraints(track, { zoom: snapped }))) return 1;
+      return snapped / zoom.min;
     },
 
     async raiseResolution() {

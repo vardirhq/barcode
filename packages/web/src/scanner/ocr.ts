@@ -37,31 +37,11 @@
  */
 
 /**
- * The strip of the frame text capture reads, as fractions of frame width and
- * height. Full width, because a product key is wide and the whole point is that
- * everything outside the strip is ignored.
+ * Target heights, in pixels, to scale a line crop to before each read.
  *
- * The height is a compromise between two failure modes. Reading assumes a single
- * line — see `PSM_SINGLE_LINE` — so a band loose enough to admit the line below
- * turns a readable key into two overlapping ones; but a band tight enough to
- * guarantee that clips the tops of glyphs whenever the user's aim is a little
- * off, which is worse. At a 1080p frame this is ~150px: one line of print
- * filling the band's width, with room to be imperfectly centred.
- *
- * The UI draws exactly this rectangle — not a looser one that would quietly read
- * more than the brackets promise. If the two ever disagree, the phone is lying
- * about what it read, and a clipped line is something the user can see and
- * correct.
- */
-export const CAPTURE_BAND = { x: 0.04, y: 0.43, w: 0.92, h: 0.14 };
-
-/**
- * Target heights, in pixels, to scale the band to before each read.
- *
- * Three reads of one captured frame. The spread is what decorrelates the
- * engine's mistakes. Measured: one scale recovered 36% of strings as the top
- * candidate, three recovered 42%, and a fourth scale bought nothing while
- * costing 40% more time.
+ * Three reads of one captured line. The spread is what decorrelates the engine's
+ * mistakes. Measured: one scale recovered 33% of strings as the top candidate,
+ * three recovered 39%, and a fourth bought nothing while costing 40% more time.
  */
 const SCALES = [240, 340, 460];
 
@@ -80,10 +60,25 @@ export interface TextCandidate {
   of: number;
 }
 
+/**
+ * A line found in the frame, with where it sits.
+ *
+ * The box is in fractions of the frame so the UI can draw it over the frozen
+ * picture at any display size, and so the crop for a closer read is taken from
+ * the same rectangle the user tapped.
+ */
+export interface TextRegion {
+  /** The rough first-pass reading. Enough to recognise the line, not to send. */
+  preview: string;
+  box: { x: number; y: number; w: number; h: number };
+}
+
 export interface TextReader {
   readonly kind: "native" | "wasm";
-  /** Read a band cropped from a camera frame, best candidate first. */
-  read(band: HTMLCanvasElement): Promise<TextCandidate[]>;
+  /** First pass: every line in the frame and where it is. */
+  findText(frame: HTMLCanvasElement): Promise<TextRegion[]>;
+  /** Second pass: read one line closely, best candidate first. */
+  readRegion(frame: HTMLCanvasElement, box: TextRegion["box"]): Promise<TextCandidate[]>;
   destroy(): void;
 }
 
@@ -103,22 +98,42 @@ const ASSET_BASE = "/ocr";
 const OEM_LSTM_ONLY = 1;
 
 /**
- * PSM 7, "treat the image as a single text line".
+ * PSM 6, "a single uniform block of text", for finding lines in a frame.
  *
- * The band is one line tall by construction, so layout analysis has nothing to
- * do but go wrong. Measured against the alternatives on the same frames: the
- * default auto mode was worse, and raw-line mode (13) failed completely.
+ * Not the single-line mode. Told an image is one line when it is five, Tesseract
+ * does not return a poor answer — it returns *nothing*, which is what "No text
+ * found" on a photographed receipt turned out to be. Measured on a frame with
+ * three lines: single-line mode returned empty, block mode returned all three
+ * cleanly, and on a genuine single line the two are identical.
+ */
+const PSM_BLOCK = "6";
+
+/**
+ * PSM 7, "a single text line", for the second pass.
+ *
+ * Here the claim is true: the crop is one line the user pointed at, so layout
+ * analysis has nothing to do but go wrong. Raw-line mode (13) was measured too
+ * and failed completely.
  */
 const PSM_SINGLE_LINE = "7";
 
+/** Grown around a tapped line before re-reading, as a fraction of its height. */
+const CROP_PADDING = 0.3;
+
+/** A line the engine found, in the pixel coordinates of the image it read. */
+interface EngineLine {
+  text: string;
+  box: { x: number; y: number; w: number; h: number };
+}
+
 /**
- * One engine read of one image. The multi-scale work sits above this so both
- * engines get it.
+ * One engine pass over one image. The multi-scale work and the two-pass flow sit
+ * above this, so both engines get them.
  */
 interface TextEngine {
   readonly kind: "native" | "wasm";
-  /** Non-empty trimmed lines, in reading order. */
-  read(image: HTMLCanvasElement): Promise<string[]>;
+  /** Lines with their positions. `single` promises the image holds one line. */
+  read(image: HTMLCanvasElement, single: boolean): Promise<EngineLine[]>;
   destroy(): void;
 }
 
@@ -129,19 +144,32 @@ function toLines(text: string): string[] {
     .filter((line) => line.length > 0);
 }
 
-/** Scale a band up to `targetHeight`, preserving its shape. */
-function scaled(band: HTMLCanvasElement, targetHeight: number): HTMLCanvasElement {
-  const factor = Math.min(MAX_UPSCALE, Math.max(1, targetHeight / band.height));
-  if (factor <= 1.01) return band;
+/** Crop a region and scale it to `targetHeight`, preserving its shape. */
+function cropScaled(
+  frame: HTMLCanvasElement,
+  box: { x: number; y: number; w: number; h: number },
+  targetHeight: number,
+): HTMLCanvasElement {
+  const pad = box.h * frame.height * CROP_PADDING;
+  const sx = Math.max(0, box.x * frame.width - pad);
+  const sy = Math.max(0, box.y * frame.height - pad);
+  const sw = Math.min(frame.width - sx, box.w * frame.width + pad * 2);
+  const sh = Math.min(frame.height - sy, box.h * frame.height + pad * 2);
 
+  const factor = Math.min(MAX_UPSCALE, Math.max(1, targetHeight / sh));
   const out = document.createElement("canvas");
-  out.width = Math.round(band.width * factor);
-  out.height = Math.round(band.height * factor);
+  out.width = Math.max(1, Math.round(sw * factor));
+  out.height = Math.max(1, Math.round(sh * factor));
+
   const ctx = out.getContext("2d");
   if (ctx) {
     ctx.imageSmoothingEnabled = true;
     ctx.imageSmoothingQuality = "high";
-    ctx.drawImage(band, 0, 0, out.width, out.height);
+    // White behind the crop: padding that runs past the frame edge should read
+    // as paper, not as a black bar the engine treats as an ink blot.
+    ctx.fillStyle = "#ffffff";
+    ctx.fillRect(0, 0, out.width, out.height);
+    ctx.drawImage(frame, sx, sy, sw, sh, 0, 0, out.width, out.height);
   }
   return out;
 }
@@ -216,7 +244,17 @@ async function createNativeEngine(): Promise<TextEngine | null> {
     kind: "native",
     async read(image) {
       const blocks = await detector.detect(image);
-      return blocks.flatMap((block) => toLines(block.rawValue));
+      return blocks
+        .map((block) => ({
+          text: toLines(block.rawValue).join(" "),
+          box: {
+            x: block.boundingBox.x,
+            y: block.boundingBox.y,
+            w: block.boundingBox.width,
+            h: block.boundingBox.height,
+          },
+        }))
+        .filter((line) => line.text.length > 0);
     },
     destroy() {},
   };
@@ -247,22 +285,43 @@ async function createWasmEngine(onProgress?: OcrProgress): Promise<TextEngine> {
     errorHandler: () => {},
   });
 
-  await worker.setParameters({ tessedit_pageseg_mode: PSM_SINGLE_LINE });
+  let mode = "";
+  const setMode = async (next: string): Promise<void> => {
+    if (mode === next) return;
+    mode = next;
+    await worker.setParameters({ tessedit_pageseg_mode: next });
+  };
 
   return {
     kind: "wasm",
-    async read(image) {
+    async read(image, single) {
+      await setMode(single ? PSM_SINGLE_LINE : PSM_BLOCK);
       const { data } = await worker.recognize(image, {}, { text: true, blocks: true });
 
       const lines = (data.blocks ?? [])
         .flatMap((block) => block.paragraphs ?? [])
         .flatMap((paragraph) => paragraph.lines ?? []);
 
+      if (lines.length > 0) {
+        return lines
+          .map((line) => ({
+            text: line.text.trim(),
+            box: {
+              x: line.bbox.x0,
+              y: line.bbox.y0,
+              w: line.bbox.x1 - line.bbox.x0,
+              h: line.bbox.y1 - line.bbox.y0,
+            },
+          }))
+          .filter((line) => line.text.length > 0);
+      }
+
       // `blocks` is the structured output. If a build ever stops returning it,
-      // the flat text is still a usable answer.
-      return lines.length > 0
-        ? lines.flatMap((line) => toLines(line.text))
-        : toLines(data.text ?? "");
+      // the flat text is still usable — just without anywhere to draw it.
+      return toLines(data.text ?? "").map((text) => ({
+        text,
+        box: { x: 0, y: 0, w: image.width, h: image.height },
+      }));
     },
     destroy() {
       void worker.terminate();
@@ -276,13 +335,26 @@ export async function createTextReader(onProgress?: OcrProgress): Promise<TextRe
   return {
     kind: engine.kind,
 
-    async read(band) {
+    async findText(frame) {
+      const lines = await engine.read(frame, false);
+      return lines.map((line) => ({
+        preview: line.text,
+        box: {
+          x: line.box.x / frame.width,
+          y: line.box.y / frame.height,
+          w: line.box.w / frame.width,
+          h: line.box.h / frame.height,
+        },
+      }));
+    },
+
+    async readRegion(frame, box) {
       const reads: string[] = [];
       for (const target of SCALES) {
-        const lines = await engine.read(scaled(band, target));
-        // The band holds one line. When the engine splits it anyway, the longest
-        // piece is the one the user was aiming at.
-        const longest = lines.sort((a, b) => b.length - a.length)[0];
+        const lines = await engine.read(cropScaled(frame, box, target), true);
+        // The crop is one line the user pointed at. If the engine splits it
+        // anyway, the longest piece is the one they meant.
+        const longest = lines.map((line) => line.text).sort((a, b) => b.length - a.length)[0];
         reads.push(longest ?? "");
       }
       return rank(reads);

@@ -60,8 +60,8 @@ scanning loop. See [Text capture](product-overview.md#text-capture-ocr) for the 
 [the UI spec](ui-spec.md#capture-modes) for the states.
 
 - Explicit mode switch; codes stay the default and are untouched
-- Capture a frame, recognise, show candidate lines
-- The user taps a line to send it; nothing auto-sends
+- Photograph the label, mark every line found, tap the one you want
+- A close second read of the tapped line; nothing auto-sends
 - The line shown is byte-for-byte the value sent
 - `TextDetector` where available, WASM Tesseract elsewhere, both on-device
 - Format `OCR_TEXT` on the wire, so the receiver can tell a transcription from a decode
@@ -103,9 +103,9 @@ expected to be substantially better on exactly this workload, so the numbers on 
 target are probably better than the ones documented. Worth confirming on real hardware
 before investing further in the WASM path.
 
-**Zoom** — where the track reports a `zoom` capability, backing off and zooming in fills the
-band with a line of text without getting so close that autofocus gives up. Cheap to add,
-and it addresses the same problem tap-to-focus does from the other side.
+**Panning and zooming the photo** — the picture is zoomed to the text it found, which is
+enough for a label but leaves a long receipt's lines a few pixels apart. Pinch-zoom on the
+photo would make picking among them comfortable rather than merely possible.
 
 **Multi-line capture** — grab several fields at once and send them as labelled values in
 the browser (Serial, Product key, …). Text capture already recognises every line on a

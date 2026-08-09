@@ -133,13 +133,16 @@ harder read, it is a *different string* — and no processing downstream recover
 - **Tap to focus**, in both modes. Continuous AF hunts on a flat label with little
   contrast; naming the point ends the hunt.
 - **More pixels when they matter.** The preview opens at 1080p and text capture raises it
-  to the sharpest mode the device offers, up to 2560 wide, because the band it reads is a
-  seventh of the frame height and every pixel in it is a pixel of glyph.
+  to the sharpest mode the device offers, up to 2560 wide, because a line of small print
+  is a few dozen pixels tall and every one of them is a pixel of glyph.
+- **Zoom, where the lens has it.** A phone cannot focus closer than ten or fifteen
+  centimetres, so filling the frame with small print by moving nearer runs out of focus
+  before it runs out of room. Zooming from further back is the way out.
 
 Every control degrades to a no-op. `advanced` constraints are advisory by spec, unsupported
 keys are dropped rather than raising, and a device offering none of them still scans.
 
-### Why text capture reads the same band three times
+### Two passes, and why the second one repeats itself
 
 Measured against rendered labels under camera-like conditions — soft focus, glare, a
 couple of degrees of tilt, sensor noise, six strings across six conditions — one read of
@@ -147,10 +150,21 @@ the whole frame put the exact string somewhere in the list 36% of the time and *
 first. Band plus three scales puts it first 39% of the time and in the list 50%, for about
 a second of work. Two changes carried all of that, and neither is a better engine:
 
-1. **Read a band, not the frame.** Cropping to the line the user aimed at and scaling it up
-   turns a 40-pixel glyph into a 120-pixel one.
+1. **Read one line, not the frame.** Cropping to a single line and scaling it up turns a
+   40-pixel glyph into a 120-pixel one.
 2. **Read it at several scales and compare.** Rescaling perturbs the engine enough that its
    mistakes stop lining up, so a string three scales agree on is almost certainly right.
+
+Which line, though, was originally answered by asking the user to aim at a band — and that
+was wrong. Told an image holds one line when it holds five, Tesseract does not return a
+poor answer, it returns **nothing**; a photograph of a receipt came back "No text found".
+Measured on a three-line crop: single-line mode empty, block mode all three cleanly, and
+on a genuine single line the two are identical.
+
+So the frame is read whole in block mode to find the lines and their boxes, the user taps
+one, and only then is that line cropped and read closely in single-line mode. Single-line
+mode is kept for the second pass because there the claim is true, and it is twice as fast
+as block mode for the same accuracy.
 
 Two things that sound obvious were measured and dropped: re-reading consecutive *camera
 frames* rather than rescaling one (a steady phone on a static label produces near-identical

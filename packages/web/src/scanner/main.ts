@@ -9,11 +9,11 @@ import { openCamera, type Camera } from "./camera.js";
 import { recognise } from "./content.js";
 import { createDecoder, type Decoder } from "./decoder.js";
 import {
-  CAPTURE_BAND,
   createTextReader,
   textReaderIsNative,
   type TextCandidate,
   type TextReader,
+  type TextRegion,
 } from "./ocr.js";
 import { el } from "../dom.js";
 import "./style.css";
@@ -70,9 +70,19 @@ let readerLoading = false;
 /** 0–1 for the one-time engine download. Null once there is nothing to report. */
 let readerProgress: number | null = null;
 let readerFailed = false;
+/**
+ * The captured still, held while the user picks a line out of it. Never
+ * uploaded, dropped when the capture is cleared.
+ */
+let photo: HTMLCanvasElement | null = null;
 /** Null until a frame has been captured; empty means the engine found nothing. */
+let regions: TextRegion[] | null = null;
+/** Index into `regions` of the line the user tapped. */
+let picked: number | null = null;
+/** The close re-read of the picked line. */
 let candidates: TextCandidate[] | null = null;
 let reading = false;
+let zoom = 1;
 /**
  * Scans this session has confirmed delivered. Counts acks, not decodes, for the
  * same reason the success flash does — a number that includes scans the computer
@@ -250,6 +260,10 @@ function stopScanning(): void {
   reader = null;
   camera?.stop();
   camera = null;
+  photo = null;
+  // The element is cached across renders, so it has to be dropped with the
+  // stream it was showing rather than left holding a dead srcObject.
+  video = null;
 }
 
 function onDecoded(value: string, format: string): void {
@@ -341,19 +355,23 @@ function setMode(next: Mode): void {
   if (mode === "code") {
     beginScanLoop();
   } else {
-    // Reading a sixth of the frame height means every pixel in that strip is a
-    // pixel of glyph, so it is worth the frame rate to ask for more of them.
+    // Small print is the whole job here, so it is worth the frame rate to ask
+    // for every pixel the device will give.
     void camera?.raiseResolution();
     void camera?.focusContinuously();
     void ensureReader();
   }
 
-  renderPanel();
-  updateViewport();
+  // A full render rather than just the panel: the viewport swaps between the
+  // live preview and a photo, and the video element is cached so this is cheap.
+  render();
 }
 
-/** Drops the candidates and unfreezes the preview. */
+/** Drops the photo and everything read from it, and unfreezes the preview. */
 function clearCapture(): void {
+  photo = null;
+  regions = null;
+  picked = null;
   candidates = null;
   reading = false;
   void video?.play().catch(() => undefined);
@@ -384,74 +402,122 @@ async function ensureReader(): Promise<void> {
 }
 
 /**
- * Cut the capture band out of the live frame, at full stream resolution.
+ * The preview element, created once and reused.
  *
- * The rectangle here and the one drawn over the preview are both derived from
- * `CAPTURE_BAND`, and the preview is letterboxed so the frame is shown whole.
- * That is what lets the UI promise that what is inside the brackets is what gets
- * read — if these two ever drift apart, the phone is lying about what it saw.
+ * `render()` now runs on every step of the text flow, and rebuilding the
+ * `<video>` each time would re-mount the camera — a visible stall and a fresh
+ * autofocus hunt at exactly the wrong moment.
  */
-function cropBand(source: HTMLVideoElement): HTMLCanvasElement | null {
+function ensureVideo(): HTMLVideoElement {
+  if (video) return video;
+
+  video = el("video", {
+    attrs: { playsinline: "", autoplay: "", muted: "" },
+  }) as HTMLVideoElement;
+  video.muted = true;
+  if (camera) video.srcObject = camera.stream;
+  void video.play().catch(() => undefined);
+
+  // Re-measure whenever the frame changes shape: when the stream first arrives,
+  // and when text mode raises the resolution. Rotation is handled by the window
+  // listener in init(), which outlives this element.
+  video.addEventListener("loadedmetadata", updateTextLayout);
+  video.addEventListener("resize", updateTextLayout);
+
+  return video;
+}
+
+/** The whole frame, at full stream resolution. */
+function grabFrame(source: HTMLVideoElement): HTMLCanvasElement | null {
   const width = source.videoWidth;
   const height = source.videoHeight;
   if (width === 0 || height === 0) return null;
 
-  const sw = Math.round(width * CAPTURE_BAND.w);
-  const sh = Math.round(height * CAPTURE_BAND.h);
-  if (sw === 0 || sh === 0) return null;
-
-  // A local: read once, never uploaded, dropped when the capture returns.
-  // Recognition runs entirely on the device.
+  // A local: read on this device, never uploaded, dropped when the capture is
+  // cleared. Recognition runs entirely in the page.
   const canvas = document.createElement("canvas");
-  canvas.width = sw;
-  canvas.height = sh;
-  canvas
-    .getContext("2d")
-    ?.drawImage(
-      source,
-      Math.round(width * CAPTURE_BAND.x),
-      Math.round(height * CAPTURE_BAND.y),
-      sw,
-      sh,
-      0,
-      0,
-      sw,
-      sh,
-    );
+  canvas.width = width;
+  canvas.height = height;
+  canvas.getContext("2d")?.drawImage(source, 0, 0);
   return canvas;
 }
 
+/**
+ * First pass: photograph the label and find the lines in it.
+ *
+ * Nothing is aimed and nothing is cropped. Making the user line one line up
+ * inside a guide was the wrong shape for the job — it fails exactly when the
+ * print is small, which is when text capture is wanted at all. Photograph the
+ * whole thing, mark what was found, and let them point at the line they want.
+ */
 async function capture(): Promise<void> {
   if (!reader || !video || reading) return;
 
-  const band = cropBand(video);
-  if (!band) return;
+  const frame = grabFrame(video);
+  if (!frame) return;
 
-  // Freeze the preview on the captured frame, so what the engine read and what
-  // the user is looking at are the same picture.
+  // Freeze on the captured frame: from here the user is working on a photo, and
+  // what they tap has to be the picture the engine actually read.
   video.pause();
 
+  photo = frame;
+  regions = null;
+  picked = null;
   candidates = null;
-  reading = true;
   pending = null;
-  renderPanel();
+  reading = true;
+  render();
 
-  let found: TextCandidate[] = [];
+  let found: TextRegion[] = [];
   try {
-    found = await reader.read(band);
+    found = await reader.findText(frame);
   } catch {
     found = [];
   }
 
   reading = false;
-
   // Switching back to codes mid-read cancels the capture rather than dropping a
-  // stale candidate list into a panel that has moved on.
+  // stale result into a screen that has moved on.
+  if (mode !== "text") return;
+
+  regions = found;
+  render();
+  if (found.length > 0) vibrate(20);
+}
+
+/**
+ * Second pass: read the line the user pointed at, closely.
+ *
+ * The first pass reads the whole frame at once, which is enough to find and
+ * label the lines but not enough to trust a product key from. This crops the
+ * chosen line and reads it several times over at different scales — the same
+ * work that used to be spent on a guessed-at band, now spent on the line the
+ * user actually wants.
+ */
+async function pickRegion(index: number): Promise<void> {
+  if (!reader || !photo || !regions || reading) return;
+  const region = regions[index];
+  if (!region) return;
+
+  picked = index;
+  candidates = null;
+  pending = null;
+  reading = true;
+  render();
+
+  let found: TextCandidate[] = [];
+  try {
+    found = await reader.readRegion(photo, region.box);
+  } catch {
+    found = [];
+  }
+
+  reading = false;
   if (mode !== "text") return;
 
   candidates = found;
-  renderPanel();
-  if (found.length > 0) vibrate(20);
+  render();
+  vibrate(20);
 }
 
 /**
@@ -550,70 +616,131 @@ function updateBar(override?: string): void {
 function updateViewport(): void {
   const viewport = root!.querySelector<HTMLElement>(".viewport");
   viewport?.classList.toggle("viewport--text", mode === "text");
-  updateBandGeometry();
+  updateTextLayout();
 }
 
 /**
- * How much of the frame's height text mode puts on screen.
+ * Size the text-mode preview, and lay the found lines over the photo.
  *
- * Not the whole frame. A landscape camera frame shown whole inside a portrait
- * viewport is a thin strip with black above and below it, and the band inside
- * that strip ends up too small to judge focus by — which is the one thing the
- * preview is for here. Showing the middle half doubles it and still leaves
- * generous room above and below the band for aiming.
+ * Two shapes, because the preview is doing two different jobs:
+ *
+ * - **Aiming.** The viewport takes the camera frame's own aspect ratio, so the
+ *   whole frame is visible with no letterbox bars and no cropping. What is on
+ *   screen is exactly what a capture will photograph.
+ * - **Picking.** Once there is a photo, it takes the whole column. The user is
+ *   now hunting for one line among many, and every pixel helps.
+ *
+ * The line boxes come back as fractions of the frame, so they are placed against
+ * the displayed picture rather than the viewport — the two differ by the
+ * letterbox bars while picking. A box drawn anywhere but over the text it was
+ * read from would be worse than drawing nothing.
  */
-const TEXT_VIEW_FRACTION = 0.5;
-
-/**
- * Size the text-mode preview and lay the brackets over exactly the pixels the
- * capture will crop.
- *
- * The full width is always visible — a product key is wide, and under the
- * full-bleed `cover` used for codes both ends of it sit outside the preview. So
- * the viewport takes the frame's width and a slice of its height, and the band
- * is placed within that slice.
- *
- * The drawn rectangle and the cropped one both come from `CAPTURE_BAND`. If they
- * ever drift apart the phone is lying about what it read, so this deliberately
- * derives one from the other rather than repeating the numbers in CSS.
- *
- * Geometry depends only on the viewport's *width*, never its height, so the
- * panel growing a candidate list underneath cannot move the brackets.
- */
-function updateBandGeometry(): void {
+function updateTextLayout(): void {
   const viewport = root!.querySelector<HTMLElement>(".viewport");
-  const band = root!.querySelector<HTMLElement>(".band");
-  if (!viewport || !band || !video) return;
+  if (!viewport || !video) return;
 
   if (mode !== "text") {
     viewport.style.removeProperty("height");
-    video.style.removeProperty("height");
-    video.style.removeProperty("top");
     return;
   }
 
   const frameWidth = video.videoWidth;
   const frameHeight = video.videoHeight;
+  if (frameWidth === 0 || frameHeight === 0) return;
+
   const width = viewport.clientWidth;
-  if (frameWidth === 0 || frameHeight === 0 || width === 0) return;
+  if (width === 0) return;
 
-  // The preview renders at full width and its natural shape; the viewport shows
-  // a centred slice of it.
-  const renderedHeight = (width * frameHeight) / frameWidth;
-  const visibleHeight = renderedHeight * TEXT_VIEW_FRACTION;
+  if (!photo) {
+    // Aiming: no bars, no crop, no wasted screen.
+    viewport.style.height = `${(width * frameHeight) / frameWidth}px`;
+    return;
+  }
 
-  viewport.style.height = `${visibleHeight}px`;
-  video.style.height = `${renderedHeight}px`;
-  video.style.top = `${-(renderedHeight - visibleHeight) / 2}px`;
+  viewport.style.removeProperty("height");
+  positionRegions(viewport);
+}
 
-  // Frame fraction where the visible slice starts, so band coordinates can be
-  // rebased from the whole frame onto the part of it that is on screen.
-  const firstVisible = (1 - TEXT_VIEW_FRACTION) / 2;
+/**
+ * Re-place the boxes whenever the viewport's box changes.
+ *
+ * It changes for reasons that have nothing to do with the photo: the panel below
+ * grows a candidate list, the phone is rotated, the address bar collapses. The
+ * boxes are positioned in pixels against the displayed picture, so any of those
+ * would slide them off the text they point at — which is exactly what happened
+ * when this was computed once, before the panel had finished rendering.
+ */
+const viewportResize =
+  typeof ResizeObserver === "function"
+    ? new ResizeObserver(() => {
+        const viewport = root!.querySelector<HTMLElement>(".viewport");
+        if (viewport && photo) positionRegions(viewport);
+      })
+    : null;
 
-  band.style.left = `${CAPTURE_BAND.x * 100}%`;
-  band.style.width = `${CAPTURE_BAND.w * 100}%`;
-  band.style.top = `${((CAPTURE_BAND.y - firstVisible) / TEXT_VIEW_FRACTION) * 100}%`;
-  band.style.height = `${(CAPTURE_BAND.h / TEXT_VIEW_FRACTION) * 100}%`;
+/**
+ * Fit the photo to the text in it, and place the boxes on top.
+ *
+ * Both come out of the same numbers, deliberately. A box drawn anywhere but over
+ * the text it was read from would be worse than drawing nothing at all.
+ *
+ * The picture is scaled to the lines rather than to its own edges. A landscape
+ * frame letterboxed into a portrait viewport uses about a third of the screen,
+ * which leaves receipt lines a few pixels tall and unpickable — while the
+ * margins of the label take up the rest. Zooming to the found text spends the
+ * screen on the only part the user is looking at.
+ */
+function positionRegions(viewport: HTMLElement): void {
+  const canvas = viewport.querySelector<HTMLCanvasElement>("canvas");
+  if (!canvas || !photo) return;
+
+  const box = viewport.getBoundingClientRect();
+  if (box.width === 0 || box.height === 0) return;
+
+  // The part of the frame worth showing: everything that was read, with a
+  // margin so the outermost lines are not flush against the edge.
+  let area = { x: 0, y: 0, w: 1, h: 1 };
+  if (regions && regions.length > 0) {
+    const left = Math.min(...regions.map((r) => r.box.x));
+    const top = Math.min(...regions.map((r) => r.box.y));
+    const right = Math.max(...regions.map((r) => r.box.x + r.box.w));
+    const bottom = Math.max(...regions.map((r) => r.box.y + r.box.h));
+    const padX = Math.max(0.02, (right - left) * 0.04);
+    const padY = Math.max(0.02, (bottom - top) * 0.06);
+    area = {
+      x: Math.max(0, left - padX),
+      y: Math.max(0, top - padY),
+      w: Math.min(1, right + padX) - Math.max(0, left - padX),
+      h: Math.min(1, bottom + padY) - Math.max(0, top - padY),
+    };
+  }
+
+  const scale = Math.min(
+    box.width / (area.w * photo.width),
+    box.height / (area.h * photo.height),
+  );
+  const shownWidth = photo.width * scale;
+  const shownHeight = photo.height * scale;
+  const offsetX = (box.width - area.w * shownWidth) / 2 - area.x * shownWidth;
+  const offsetY = (box.height - area.h * shownHeight) / 2 - area.y * shownHeight;
+
+  canvas.style.width = `${shownWidth}px`;
+  canvas.style.height = `${shownHeight}px`;
+  canvas.style.left = `${offsetX}px`;
+  canvas.style.top = `${offsetY}px`;
+
+  const layer = viewport.querySelector<HTMLElement>(".regions");
+  if (!layer || !regions) return;
+
+  const nodes = layer.querySelectorAll<HTMLElement>(".region");
+  regions.forEach((region, index) => {
+    const node = nodes[index];
+    if (!node) return;
+    node.style.left = `${offsetX + region.box.x * shownWidth}px`;
+    node.style.top = `${offsetY + region.box.y * shownHeight}px`;
+    node.style.width = `${region.box.w * shownWidth}px`;
+    node.style.height = `${region.box.h * shownHeight}px`;
+  });
 }
 
 function readerStatusText(): string {
@@ -778,19 +905,9 @@ function render(): void {
   }
 
   /* --- scanning --- */
-  video = el("video", {
-    attrs: { playsinline: "", autoplay: "", muted: "" },
-  }) as HTMLVideoElement;
-  video.muted = true;
-  if (camera) video.srcObject = camera.stream;
-  void video.play().catch(() => undefined);
-
-  // The band has to be re-measured whenever the displayed frame changes shape:
-  // when the stream first arrives, and when text mode raises the resolution.
-  // Rotation is handled by the window listener in init(), which outlives this
-  // element — registering it here would add one per render.
-  video.addEventListener("loadedmetadata", updateBandGeometry);
-  video.addEventListener("resize", updateBandGeometry);
+  // The photo replaces the preview while the user picks a line out of it, so
+  // the frozen frame they are pointing at is literally the image that was read.
+  const stage = photo ?? ensureVideo();
 
   root!.append(
     el("div", { class: "bar" }, [
@@ -801,9 +918,12 @@ function render(): void {
     ]),
     el(
       "div",
-      { class: "viewport", on: { pointerdown: (e) => void focusTap(e as PointerEvent) } },
+      {
+        class: photo ? "viewport viewport--photo" : "viewport",
+        on: photo ? {} : { pointerdown: (e) => void focusTap(e as PointerEvent) },
+      },
       [
-        video,
+        stage,
         el("div", { class: "reticle", attrs: { "aria-hidden": "true" } }, [
           el("span", { class: "corner tl" }),
           el("span", { class: "corner tr" }),
@@ -811,17 +931,25 @@ function render(): void {
           el("span", { class: "corner br" }),
           el("span", { class: "sweep" }),
         ]),
-        // The region text capture reads. Shown only in text mode, where it is a
-        // boundary rather than a hint: what falls outside it is not read.
-        el("div", { class: "band", attrs: { "aria-hidden": "true" } }, [
-          el("span", { class: "band-corner tl" }),
-          el("span", { class: "band-corner tr" }),
-          el("span", { class: "band-corner bl" }),
-          el("span", { class: "band-corner br" }),
-        ]),
+        // Every line found in the photo, drawn where it was found and tappable.
+        // Empty in every other state.
+        el(
+          "div",
+          { class: "regions" },
+          (regions ?? []).map((region, index) =>
+            el("button", {
+              class: index === picked ? "region region--picked" : "region",
+              // The reading itself is in the panel below, in a legible size.
+              // Up here the box is a pointer at a place on the photo, so its
+              // label is only for people who cannot see where it points.
+              attrs: { "aria-label": region.preview || "unreadable line" },
+              on: { click: () => void pickRegion(index) },
+            }),
+          ),
+        ),
         el("div", { class: "flash" }),
         // Decoration on a state the panel below also states in words.
-        el("div", { class: "check", attrs: { "aria-hidden": "true" }, text: "✓" }),
+        el("div", { class: "check", attrs: { "aria-hidden": "true" }, text: "\u2713" }),
       ],
     ),
     el("div", { class: "panel" }),
@@ -830,6 +958,16 @@ function render(): void {
   updateBar();
   updateViewport();
   renderPanel();
+
+  // After the panel, not before: rendering it changes the viewport's height, and
+  // the boxes are positioned against that. The observer keeps them right through
+  // every later change.
+  const viewport = root!.querySelector<HTMLElement>(".viewport");
+  if (viewport) {
+    updateTextLayout();
+    viewportResize?.disconnect();
+    viewportResize?.observe(viewport);
+  }
 }
 
 /**
@@ -933,18 +1071,23 @@ function textSection(): (Node | null)[] {
     return [el("p", { class: "loading", text: readerStatusText() }), result];
   }
 
-  if (reading) {
-    return [el("p", { class: "loading", text: "Reading the text…" }), result];
-  }
+  /* --- aiming --- */
 
-  if (candidates === null) {
+  if (!photo) {
     return [
-      el("p", { text: "Fit one line inside the brackets, then capture" }),
+      el("p", {
+        class: reading ? "loading" : "",
+        text: reading
+          ? "Reading the label\u2026"
+          : "Photograph the label \u2014 you pick the line afterwards",
+      }),
       result,
+      zoomControls(),
       el("div", { class: "controls" }, [
         el("button", {
           class: "primary",
-          text: "Capture text",
+          text: "Capture",
+          attrs: reading ? { disabled: "" } : {},
           on: { click: () => void capture() },
         }),
       ]),
@@ -953,28 +1096,56 @@ function textSection(): (Node | null)[] {
 
   const retake = el("div", { class: "controls" }, [
     el("button", {
-      text: "Capture again",
+      text: "New photo",
       on: {
         click: () => {
           pending = null;
           clearCapture();
-          renderPanel();
+          render();
         },
       },
     }),
   ]);
 
-  if (candidates.length === 0) {
+  /* --- picking a line out of the photo --- */
+
+  if (reading && candidates === null && regions !== null) {
+    return [el("p", { class: "loading", text: "Reading that line\u2026" }), result, retake];
+  }
+
+  if (reading) {
+    return [el("p", { class: "loading", text: "Reading the label\u2026" }), result];
+  }
+
+  if (regions !== null && regions.length === 0) {
     return [
-      el("p", { text: "No text found. Move closer, hold steady, and try again." }),
+      el("p", {
+        text: "No text found. Fill more of the frame with the label, tap to focus, and try again.",
+      }),
       result,
       retake,
     ];
   }
 
-  // Nothing the engine read survived being read again at a different scale, so
-  // there is no agreement to rank on and the list is guesswork. Say that rather
-  // than letting noise sit under "tap the value to send" as if it were an answer.
+  if (candidates === null) {
+    return [
+      el("p", { text: "Tap the line you want" }),
+      result,
+      retake,
+    ];
+  }
+
+  if (candidates.length === 0) {
+    return [
+      el("p", { text: "That line could not be read. Try another, or take a closer photo." }),
+      result,
+      retake,
+    ];
+  }
+
+  // Nothing survived being read again at a different scale, so there is no
+  // agreement to rank on and the list is guesswork. Say so rather than letting
+  // it sit under "tap the value to send" as if it were an answer.
   const noAgreement = candidates.every((candidate) => candidate.matched < 2);
 
   return [
@@ -982,7 +1153,7 @@ function textSection(): (Node | null)[] {
     noAgreement
       ? el("p", {
           class: "warn",
-          text: "Nothing read consistently. Fill the brackets with the line, tap to focus, and capture again.",
+          text: "Read differently every time. Take a closer photo of this line.",
         })
       : null,
     // The tap is the confirmation, so the label has to say what it commits to.
@@ -1013,6 +1184,41 @@ function textSection(): (Node | null)[] {
     ),
     retake,
   ];
+}
+
+/**
+ * Optical zoom, where the lens has one.
+ *
+ * A phone cannot focus closer than ten or fifteen centimetres, so filling the
+ * frame with small print by moving nearer runs out of focus before it runs out
+ * of room. Zooming from further back is the way out, and it is the difference
+ * between a receipt line that reads and one that does not.
+ */
+function zoomControls(): Node | null {
+  const steps = camera?.zoomSteps ?? [1];
+  if (steps.length < 2) return null;
+
+  return el(
+    "div",
+    { class: "zoom", attrs: { role: "group", "aria-label": "Zoom" } },
+    steps.map((step) =>
+      el("button", {
+        class: step === zoom ? "zoom-step zoom-step--on" : "zoom-step",
+        attrs: { "aria-pressed": String(step === zoom) },
+        text: `${step}\u00d7`,
+        on: {
+          click: () => {
+            void (async () => {
+              zoom = await (camera?.setZoom(step) ?? Promise.resolve(1));
+              // What the lens actually applied, not what was asked for.
+              zoom = steps.reduce((best, s) => (Math.abs(s - zoom) < Math.abs(best - zoom) ? s : best), steps[0] ?? 1);
+              renderPanel();
+            })();
+          },
+        },
+      }),
+    ),
+  );
 }
 
 function setMeta(name: string, content: string): void {
@@ -1051,7 +1257,7 @@ export function init(): void {
     stopScanning();
   });
 
-  window.addEventListener("resize", updateBandGeometry);
+  window.addEventListener("resize", updateTextLayout);
 
   void start();
 }

@@ -156,27 +156,23 @@ video {
   display: none;
 }
 
-/* Text mode gives up the full-bleed preview. A product key is wide, and under
-   `cover` on a portrait phone both ends of it sit outside the preview, so the
-   user cannot see what they are framing. Instead the preview keeps the frame's
-   full width and shows a slice of its height — sized in main.ts, which owns the
-   geometry because the brackets have to agree with it exactly.
+/* Text mode gives up the full-bleed preview. Small print is the whole job, and
+   under the `cover` fill used for codes the edges of the frame are cropped away
+   — so what the user sees is not what a capture would photograph. Instead the
+   viewport takes the camera frame's own aspect ratio, sized in main.ts: whole
+   frame, no bars, no crop.
 
-   The screen this frees up goes to the candidate list, which needs it. */
+   The screen this frees goes to the panel below. */
 .viewport--text {
   flex: 0 0 auto;
 }
 
+/* The viewport already has the frame's shape, so this neither crops nor
+   letterboxes — it just fills the box it was given. */
 .viewport--text video {
-  position: absolute;
-  top: 0;
-  left: 0;
   object-fit: fill;
 }
 
-/* The preview no longer fills the column, so the panel takes the rest rather
-   than leaving a black void under it. Its own controls stay pinned to the
-   bottom, where a thumb already is. */
 .viewport--text + .panel {
   flex: 1;
   display: flex;
@@ -187,64 +183,95 @@ video {
   margin-top: auto;
 }
 
-/* The corner guide is a hint when aiming at a code. The band below is not a
-   hint — it is the boundary of what gets read — so the two must never be on
-   screen together implying two different things. */
+/* Once there is a photo the preview is not aiming at anything: the user is
+   hunting one line among many, so the picture takes the column back. */
+.viewport--photo {
+  flex: 1;
+}
+
+.viewport--photo + .panel {
+  flex: 0 0 auto;
+}
+
+/* The corner guide is a hint for aiming at a code. Text capture photographs
+   everything and marks what it found afterwards, so a guide here would imply a
+   boundary that does not exist. */
 .viewport--text .reticle {
   display: none;
 }
 
-/* --- the capture band --- */
+/* --- found lines, drawn on the photo --- */
 
-/* Positioned in pixels from main.ts, against the letterboxed video rectangle
-   and from the same constant the crop uses. Nothing outside it is read, so the
-   scrim is honest rather than decorative: the dimmed part is genuinely ignored. */
-.band {
+/* While a photo is up the preview is not aiming at anything, so it takes the
+   whole column: the user is hunting one line among many and every pixel helps. */
+/* Sized and placed from main.ts, which zooms the picture to the text it found
+   and puts the boxes on top from the same numbers. */
+.viewport--photo canvas {
   position: absolute;
-  display: none;
-  border-radius: 6px;
-  box-shadow: 0 0 0 100vmax rgb(0 0 0 / 55%);
-  pointer-events: none;
-}
-
-.viewport--text .band {
   display: block;
 }
 
-.band-corner {
+.regions {
   position: absolute;
-  width: 18px;
-  height: 12px;
-  border: 0 solid var(--accent);
+  inset: 0;
+  pointer-events: none;
 }
 
-.band-corner.tl {
-  top: -1px;
-  left: -1px;
-  border-top-width: 2px;
-  border-left-width: 2px;
-  border-radius: 5px 0 0 0;
+/* One per line the engine found, positioned from main.ts over the part of the
+   photo it was read from. A box drawn anywhere else would be worse than none. */
+button.region {
+  position: absolute;
+  padding: 0;
+  min-height: 0;
+  flex: none;
+  pointer-events: auto;
+  background: rgb(139 107 255 / 22%);
+  border: 1px solid var(--accent);
+  border-radius: 3px;
+  transition: background 120ms ease;
 }
-.band-corner.tr {
-  top: -1px;
-  right: -1px;
-  border-top-width: 2px;
-  border-right-width: 2px;
-  border-radius: 0 5px 0 0;
+
+/* Receipt lines land a few pixels apart on screen. The box stays honest about
+   where the text is; the tap target grows around it. */
+button.region::after {
+  content: "";
+  position: absolute;
+  inset: -4px -2px;
 }
-.band-corner.bl {
-  bottom: -1px;
-  left: -1px;
-  border-bottom-width: 2px;
-  border-left-width: 2px;
-  border-radius: 0 0 0 5px;
+
+button.region:hover {
+  border-color: var(--accent-hover);
 }
-.band-corner.br {
-  bottom: -1px;
-  right: -1px;
-  border-bottom-width: 2px;
-  border-right-width: 2px;
-  border-radius: 0 0 5px 0;
+
+button.region--picked {
+  background: rgb(139 107 255 / 42%);
+  border-width: 2px;
+}
+
+/* --- zoom --- */
+
+/* A phone cannot focus closer than ten or fifteen centimetres, so filling the
+   frame with small print by moving nearer runs out of focus first. Zoom is the
+   way out, and only appears where the lens actually has one. */
+.zoom {
+  display: flex;
+  justify-content: center;
+  gap: 0.4rem;
+  margin-top: 0.9rem;
+}
+
+button.zoom-step {
+  flex: 0 0 auto;
+  min-width: 3.1rem;
+  padding: 0.55rem 0.5rem;
+  font: 600 0.8125rem/1 var(--mono);
+  background: var(--surface);
+}
+
+button.zoom-step--on {
+  color: var(--accent-ink);
+  background: var(--accent);
+  border-color: transparent;
 }
 
 /* Drawn where the finger landed, so tap-to-focus is visibly doing something

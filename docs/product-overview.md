@@ -133,15 +133,14 @@ key.
 
 - **Text capture is a separate mode, and codes stay the default.** The technician chooses
   it. It never takes over when a barcode fails to decode.
-- **It reads one line, not the label.** A band across the preview marks exactly what will
-  be read; everything outside it is ignored. That is the single biggest thing that makes
-  the reading usable, and it is a boundary rather than a hint — the drawn rectangle and
-  the region that gets read are the same rectangle.
-- **It never fires on its own.** Aim the line inside the brackets, capture, and the phone
-  shows what it read. Nothing is sent until one candidate is tapped.
-- **It says how sure it is, honestly.** The band is read several times over, and each
-  candidate carries how many of those reads agreed on it. Reads that disagree are the
-  reads that are wrong, so `1/3` is a warning worth acting on.
+- **You photograph, then you point.** Nothing has to be lined up in a guide. The phone
+  photographs the label, marks every line it found, and you tap the one you want. Tapping
+  a line on a picture is a better instruction than aiming a camera at one, and it is what
+  makes the feature work on a receipt held at arm's length.
+- **It never fires on its own.** Nothing is sent until a candidate is tapped.
+- **It says how sure it is, honestly.** The line you tapped is read several times over,
+  and each candidate carries how many of those reads agreed on it. Reads that disagree
+  are the reads that are wrong, so `1/3` is a warning worth acting on.
 - **The tap is the confirmation.** The line on screen is byte-for-byte the value sent.
   There is no normalisation step between choosing and sending, and no edit field — a
   candidate goes as read or not at all.
@@ -158,8 +157,8 @@ engine is downloaded once from our own origin, never a CDN. See
 **What it is not.** Reading a random product key off a camera is not a solved problem and
 this does not pretend otherwise. On the WASM engine, measured against rendered labels under
 camera-like conditions, the exact string is the first candidate about 40% of the time and
-somewhere in the list about 50% — up from *never first* and 36% in the list before the band
-and the repeated reads. A random key is the hardest thing to read there is: it carries no
+somewhere in the list about 50% — up from *never first* and 36% in the list before the
+close second read. A random key is the hardest thing to read there is: it carries no
 word the engine can lean on, so every character stands alone.
 
 The design is built around that number rather than in denial of it. The user sees the

@@ -37,9 +37,18 @@ declare module "tesseract.js/dist/tesseract.esm.min.js" {
     progress: number;
   }
 
+  /** Pixel corners in the coordinates of the image that was recognised. */
+  export interface TesseractBbox {
+    x0: number;
+    y0: number;
+    x1: number;
+    y1: number;
+  }
+
   export interface TesseractLine {
     text: string;
     confidence: number;
+    bbox: TesseractBbox;
   }
 
   export interface TesseractParagraph {

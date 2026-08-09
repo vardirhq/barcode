@@ -56,6 +56,7 @@ declare module "tesseract.js/dist/tesseract.esm.min.js" {
   }
 
   export interface TesseractWorker {
+    setParameters(params: Record<string, string>): Promise<unknown>;
     recognize(
       image: HTMLCanvasElement,
       options?: Record<string, unknown>,

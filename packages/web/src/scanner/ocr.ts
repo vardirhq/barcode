@@ -7,27 +7,83 @@
  * is the same job the rest of the app does, with one difference that governs
  * every decision here: **a decode is exact and a transcription is a guess.**
  *
- * So this module never decides anything. It returns candidate lines, the UI
+ * So this module never decides anything. It returns ranked candidates, the UI
  * shows them, and a human picks one. What is shown is byte-for-byte what gets
- * sent — see `toCandidates` for the single, narrow exception and why it is not
- * one. Nothing here auto-sends, and no image ever leaves the device.
+ * sent.
  *
- * `TextDetector` is the Shape Detection API's text half; on Android it is backed
- * by ML Kit, which is both faster and more accurate on printed labels than
- * anything we can ship. Where it is missing, a WASM Tesseract is loaded on
- * demand from our own origin.
+ * ## Why it reads the same band several times
+ *
+ * A single read of a product key is not reliable enough to be worth shipping.
+ * Measured against rendered labels under camera-like conditions — soft focus,
+ * glare, a couple of degrees of tilt, sensor noise — one read of the full frame
+ * recovered the exact string about a third of the time.
+ *
+ * Two things fix most of that, and neither is a better engine:
+ *
+ * 1. **Read a band, not the frame.** The user aims at one line. Cropping to it
+ *    and scaling it up turns a 40-pixel-tall glyph into a 120-pixel one, which
+ *    is the difference between a guess and a reading.
+ * 2. **Read it at several scales and compare.** Rescaling perturbs the engine
+ *    enough that its mistakes stop lining up, so a character three scales agree
+ *    on is almost certainly right. Re-reading consecutive *camera frames* does
+ *    not work — a steady phone on a static label gives near-identical frames and
+ *    the engine repeats its errors exactly. The variation has to be introduced
+ *    deliberately.
+ *
+ * Ranking then treats reads that differ only in whitespace as agreeing, because
+ * the single most common failure was a space appearing beside a hyphen with
+ * every character correct. That is a ranking rule, not a rewrite: both forms
+ * stay in the list and the user picks the one they can see is right.
  */
 
-/** A line the engine read. `value` is what would be sent, unmodified. */
+/**
+ * The strip of the frame text capture reads, as fractions of frame width and
+ * height. Full width, because a product key is wide and the whole point is that
+ * everything outside the strip is ignored.
+ *
+ * The height is a compromise between two failure modes. Reading assumes a single
+ * line — see `PSM_SINGLE_LINE` — so a band loose enough to admit the line below
+ * turns a readable key into two overlapping ones; but a band tight enough to
+ * guarantee that clips the tops of glyphs whenever the user's aim is a little
+ * off, which is worse. At a 1080p frame this is ~150px: one line of print
+ * filling the band's width, with room to be imperfectly centred.
+ *
+ * The UI draws exactly this rectangle — not a looser one that would quietly read
+ * more than the brackets promise. If the two ever disagree, the phone is lying
+ * about what it read, and a clipped line is something the user can see and
+ * correct.
+ */
+export const CAPTURE_BAND = { x: 0.04, y: 0.43, w: 0.92, h: 0.14 };
+
+/**
+ * Target heights, in pixels, to scale the band to before each read.
+ *
+ * Three reads of one captured frame. The spread is what decorrelates the
+ * engine's mistakes. Measured: one scale recovered 36% of strings as the top
+ * candidate, three recovered 42%, and a fourth scale bought nothing while
+ * costing 40% more time.
+ */
+const SCALES = [240, 340, 460];
+
+/** Never enlarge past this. Beyond it the interpolation invents detail. */
+const MAX_UPSCALE = 6;
+
+/** Enough choices to cover a mis-aimed band, few enough to stay a glance. */
+const MAX_CANDIDATES = 6;
+
+/** A line the engine read. `value` is exactly what would be sent. */
 export interface TextCandidate {
   value: string;
-  /** 0–100 where the engine reports one, else null. Display only, never a filter. */
-  confidence: number | null;
+  /** How many of the reads produced this exact string. */
+  matched: number;
+  /** How many reads there were. `matched === of` is unanimous. */
+  of: number;
 }
 
 export interface TextReader {
   readonly kind: "native" | "wasm";
-  read(frame: HTMLCanvasElement): Promise<TextCandidate[]>;
+  /** Read a band cropped from a camera frame, best candidate first. */
+  read(band: HTMLCanvasElement): Promise<TextCandidate[]>;
   destroy(): void;
 }
 
@@ -47,57 +103,92 @@ const ASSET_BASE = "/ocr";
 const OEM_LSTM_ONLY = 1;
 
 /**
- * Enough choices to cover a label with a few printed fields, few enough that
- * picking one stays a glance rather than a scroll.
+ * PSM 7, "treat the image as a single text line".
+ *
+ * The band is one line tall by construction, so layout analysis has nothing to
+ * do but go wrong. Measured against the alternatives on the same frames: the
+ * default auto mode was worse, and raw-line mode (13) failed completely.
  */
-const MAX_CANDIDATES = 8;
+const PSM_SINGLE_LINE = "7";
 
 /**
- * Below this, a line is worth a second look before it is sent.
- *
- * Measured on rendered product keys, serials, and prose: lines the engine read
- * correctly scored 77–96, and every line it got wrong scored 56 or less. The
- * number is a good enough separator to be worth showing, and nowhere near good
- * enough to filter on — a long random key is exactly the string the engine is
- * least sure about and the one the technician most needs.
+ * One engine read of one image. The multi-scale work sits above this so both
+ * engines get it.
  */
-export const LOW_CONFIDENCE = 80;
+interface TextEngine {
+  readonly kind: "native" | "wasm";
+  /** Non-empty trimmed lines, in reading order. */
+  read(image: HTMLCanvasElement): Promise<string[]>;
+  destroy(): void;
+}
 
-/**
- * Turn recognised text into candidate lines.
- *
- * Only the outer whitespace of a line is removed, and only because splitting a
- * block into lines is what produced it — the engine reports a line's leading
- * indent as part of its text. Interior spacing, case, hyphens, and punctuation
- * are left exactly as read.
- *
- * This is not the transformation that docs/product-overview.md#content-handling
- * forbids, because the result is what the user is shown before they choose it.
- * The display and the payload are the same string; there is no step in between
- * that could quietly alter a product key.
- */
-function toCandidates(text: string, confidence: number | null): TextCandidate[] {
+function toLines(text: string): string[] {
   return text
     .split(/\r?\n/)
     .map((line) => line.trim())
-    .filter((line) => line.length > 0)
-    .map((value) => ({ value, confidence }));
+    .filter((line) => line.length > 0);
 }
 
-/** Keeps the first occurrence of each distinct line and caps the list. */
-function dedupe(candidates: TextCandidate[]): TextCandidate[] {
-  const seen = new Set<string>();
-  const out: TextCandidate[] = [];
-  for (const candidate of candidates) {
-    if (seen.has(candidate.value)) continue;
-    seen.add(candidate.value);
-    out.push(candidate);
-    if (out.length === MAX_CANDIDATES) break;
+/** Scale a band up to `targetHeight`, preserving its shape. */
+function scaled(band: HTMLCanvasElement, targetHeight: number): HTMLCanvasElement {
+  const factor = Math.min(MAX_UPSCALE, Math.max(1, targetHeight / band.height));
+  if (factor <= 1.01) return band;
+
+  const out = document.createElement("canvas");
+  out.width = Math.round(band.width * factor);
+  out.height = Math.round(band.height * factor);
+  const ctx = out.getContext("2d");
+  if (ctx) {
+    ctx.imageSmoothingEnabled = true;
+    ctx.imageSmoothingQuality = "high";
+    ctx.drawImage(band, 0, 0, out.width, out.height);
   }
   return out;
 }
 
-async function createNativeReader(): Promise<TextReader | null> {
+const compact = (value: string): string => value.replace(/\s+/g, "");
+
+/**
+ * Rank the reads of one band by how many of them agree.
+ *
+ * Reads differing only in whitespace count towards the whitespace-free form, so
+ * the common `ABCDE -FGHIJ` / `ABCDE-FGHIJ` split resolves instead of splitting
+ * the vote. The whitespace-free form is only *added* to the list — never
+ * substituted for what was read — so a value that genuinely contains a space,
+ * like `S/N 4820193X`, still wins on its own count.
+ */
+function rank(reads: string[]): TextCandidate[] {
+  const usable = reads.filter((read) => read.length > 0);
+  if (usable.length === 0) return [];
+
+  const exact = new Map<string, number>();
+  const bare = new Map<string, number>();
+  for (const read of usable) {
+    exact.set(read, (exact.get(read) ?? 0) + 1);
+    const key = compact(read);
+    bare.set(key, (bare.get(key) ?? 0) + 1);
+  }
+
+  const candidates: TextCandidate[] = [];
+  for (const [value, matched] of exact) {
+    candidates.push({ value, matched, of: usable.length });
+  }
+  for (const [value, matched] of bare) {
+    if (exact.has(value)) continue;
+    // Only worth offering when collapsing the whitespace actually unified reads
+    // that were otherwise split.
+    const bestExact = Math.max(
+      0,
+      ...[...exact].filter(([read]) => compact(read) === value).map(([, count]) => count),
+    );
+    if (matched > bestExact) candidates.push({ value, matched, of: usable.length });
+  }
+
+  candidates.sort((a, b) => b.matched - a.matched || b.value.length - a.value.length);
+  return candidates.slice(0, MAX_CANDIDATES);
+}
+
+async function createNativeEngine(): Promise<TextEngine | null> {
   const Ctor = window.TextDetector;
   if (!Ctor) return null;
 
@@ -123,17 +214,15 @@ async function createNativeReader(): Promise<TextReader | null> {
 
   return {
     kind: "native",
-    async read(frame) {
-      const blocks = await detector.detect(frame);
-      // This engine reports no per-line confidence. Showing an invented number
-      // would be worse than showing none.
-      return dedupe(blocks.flatMap((block) => toCandidates(block.rawValue, null)));
+    async read(image) {
+      const blocks = await detector.detect(image);
+      return blocks.flatMap((block) => toLines(block.rawValue));
     },
     destroy() {},
   };
 }
 
-async function createWasmReader(onProgress?: OcrProgress): Promise<TextReader> {
+async function createWasmEngine(onProgress?: OcrProgress): Promise<TextEngine> {
   // Dynamic import for the same reason the ZXing path uses one, only more so:
   // the engine and its language model are several megabytes, and a technician
   // who only ever scans barcodes must never pay for them.
@@ -158,23 +247,22 @@ async function createWasmReader(onProgress?: OcrProgress): Promise<TextReader> {
     errorHandler: () => {},
   });
 
+  await worker.setParameters({ tessedit_pageseg_mode: PSM_SINGLE_LINE });
+
   return {
     kind: "wasm",
-    async read(frame) {
-      const { data } = await worker.recognize(frame, {}, { text: true, blocks: true });
+    async read(image) {
+      const { data } = await worker.recognize(image, {}, { text: true, blocks: true });
 
       const lines = (data.blocks ?? [])
         .flatMap((block) => block.paragraphs ?? [])
         .flatMap((paragraph) => paragraph.lines ?? []);
 
-      // `blocks` is the structured output and carries per-line confidence. If a
-      // build ever stops returning it, the flat text is still a usable answer.
-      const candidates =
-        lines.length > 0
-          ? lines.flatMap((line) => toCandidates(line.text, line.confidence))
-          : toCandidates(data.text ?? "", null);
-
-      return dedupe(candidates);
+      // `blocks` is the structured output. If a build ever stops returning it,
+      // the flat text is still a usable answer.
+      return lines.length > 0
+        ? lines.flatMap((line) => toLines(line.text))
+        : toLines(data.text ?? "");
     },
     destroy() {
       void worker.terminate();
@@ -183,7 +271,27 @@ async function createWasmReader(onProgress?: OcrProgress): Promise<TextReader> {
 }
 
 export async function createTextReader(onProgress?: OcrProgress): Promise<TextReader> {
-  return (await createNativeReader()) ?? (await createWasmReader(onProgress));
+  const engine = (await createNativeEngine()) ?? (await createWasmEngine(onProgress));
+
+  return {
+    kind: engine.kind,
+
+    async read(band) {
+      const reads: string[] = [];
+      for (const target of SCALES) {
+        const lines = await engine.read(scaled(band, target));
+        // The band holds one line. When the engine splits it anyway, the longest
+        // piece is the one the user was aiming at.
+        const longest = lines.sort((a, b) => b.length - a.length)[0];
+        reads.push(longest ?? "");
+      }
+      return rank(reads);
+    },
+
+    destroy() {
+      engine.destroy();
+    },
+  };
 }
 
 /**

@@ -292,41 +292,80 @@ reading. So the sweep stops — the decoder genuinely is not sampling — and no
 until the user acts.
 
 ```
-  ┌─────────────────────────┐
-  │  ● Computer connected   3 scans │
-  ├─────────────────────────┤
-  │       ┌         ┐       │
-  │    [ frozen frame ]     │
-  │       └         ┘       │
-  ├─────────────────────────┤
-  │      [ Codes | Text ]   │
-  │                         │
-  │  TAP THE VALUE TO SEND  │
-  │  ┌───────────────────┐  │
-  │  │ XXXXX-XXXXX-XXXXX 94% │
-  │  │ S/N 4820193X      88% │
-  │  └───────────────────┘  │
-  │      [ Capture again ]  │
-  └─────────────────────────┘
+  ┌─────────────────────────────┐
+  │  ● Computer connected  3 scans │
+  ├─────────────────────────────┤
+  │ ┌─                       ─┐ │
+  │ │ VK7JG-NPHTM-C97JM-9MPGT │ │   ← the band. only this is read
+  │ └─                       ─┘ │
+  ├─────────────────────────────┤
+  │        [ Codes | Text ]     │
+  │                             │
+  │  TAP THE VALUE TO SEND      │
+  │  ┌───────────────────────┐  │
+  │  │ VK7JG-NPHTM-C97JM…  3/3│ │
+  │  │ VK7JG -NPHTM-C97JM… 1/3│ │
+  │  └───────────────────────┘  │
+  │      [ Capture again ]      │
+  │                             │
+  │  [ Light ] [ Confirm ] [ ✕ ]│
+  └─────────────────────────────┘
 ```
+
+### The band
+
+Text capture reads **one strip of the frame, not the frame**. The brackets are a boundary,
+not a hint — the opposite of the corner guide used for codes, which is why the two are
+never on screen together.
+
+The strip is full width and about a seventh of the frame height. Full width because a
+product key is wide; short because reading assumes a single line, so a band loose enough
+to admit the line below turns a readable key into two overlapping ones.
+
+The drawn rectangle and the cropped region come from one constant, `CAPTURE_BAND`. They
+are never allowed to differ — not even by a forgiving margin that reads slightly more than
+the brackets promise. A line clipped by the band is something the user can see and
+correct; a band that quietly reads more than it shows is the phone lying about what it saw.
+
+Because the band must be visible in full, text mode gives up the full-bleed preview: it
+keeps the frame's whole width and shows a slice of its height. Under the `cover` fill used
+for codes, both ends of a wide key sit outside the preview and the user cannot see what
+they are framing. The screen this frees goes to the candidate list.
+
+### Focus
+
+**Tap the preview to focus there**, in either mode. A ring is drawn where the finger
+landed, so the tap is visibly doing something even on a device that ignores the request.
+
+This is not a nicety. Continuous autofocus hunts on a flat label with little contrast, and
+for a product key the difference between focused and nearly-focused is not a harder read —
+it is a different string. The camera also asks for continuous autofocus explicitly at open
+rather than trusting the device default, and text capture raises the stream resolution,
+since every pixel in the band is a pixel of glyph.
+
+### States
 
 The states, in order:
 
-1. **Ready** — `Fill the frame with the printed text, then capture`, with one primary
+1. **Ready** — `Fit one line inside the brackets, then capture`, with one primary
    **Capture text** button.
 2. **Reading** — the preview freezes on the captured frame, so what the engine read and
    what the user is looking at are the same picture.
-3. **Candidates** — every line the engine found, monospace, in reading order, each one a
-   tap target. The engine's own confidence is shown where it reports one. Below 80 it
-   turns amber and gains the word `check`, because that number is a real signal:
-   measured on rendered keys and serials, lines read correctly scored 77–96 and every
-   misread line scored 56 or less.
+3. **Candidates** — what the reads produced, monospace, best first, each one a tap target.
 
-   It flags, it never filters or reorders. A long random product key is both the string
-   the engine is least sure of and the one the technician most needs, so hiding it would
-   defeat the feature. Amber, never green — green means delivered and nothing else.
-4. **Nothing found** — `No text found. Move closer, hold steady, and try again.`
-5. **Preparing** — the first use on a browser without native text detection downloads an
+   Beside each is **how many of the reads produced that exact string** — `3/3`, `1/3`.
+   The band is read several times at different scales, and independent reads landing on
+   the same characters is a far better guide than the engine's own confidence score,
+   which it reports just as brightly for a line it got wrong. Anything short of unanimous
+   is amber. Never green: green means delivered.
+
+   It flags, it never filters or reorders away. A long random product key is both the
+   string the engine is least sure of and the one the technician most needs.
+4. **Nothing consistent** — when no candidate was produced more than once there is no
+   agreement to rank on and the list is guesswork, so the panel says so and points at the
+   three things that fix it: fill the brackets, tap to focus, capture again.
+5. **Nothing found** — `No text found. Move closer, hold steady, and try again.`
+6. **Preparing** — the first use on a browser without native text detection downloads an
    engine, with a percentage. Honest about the wait rather than a spinner over nothing.
 
 **Tapping a line is the send.** There is no separate Send button in the default path and

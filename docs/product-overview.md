@@ -133,8 +133,15 @@ key.
 
 - **Text capture is a separate mode, and codes stay the default.** The technician chooses
   it. It never takes over when a barcode fails to decode.
-- **It never fires on its own.** Frame the label, capture, and the phone shows the lines
-  it read. Nothing is sent until one is tapped.
+- **It reads one line, not the label.** A band across the preview marks exactly what will
+  be read; everything outside it is ignored. That is the single biggest thing that makes
+  the reading usable, and it is a boundary rather than a hint — the drawn rectangle and
+  the region that gets read are the same rectangle.
+- **It never fires on its own.** Aim the line inside the brackets, capture, and the phone
+  shows what it read. Nothing is sent until one candidate is tapped.
+- **It says how sure it is, honestly.** The band is read several times over, and each
+  candidate carries how many of those reads agreed on it. Reads that disagree are the
+  reads that are wrong, so `1/3` is a warning worth acting on.
 - **The tap is the confirmation.** The line on screen is byte-for-byte the value sent.
   There is no normalisation step between choosing and sending, and no edit field — a
   candidate goes as read or not at all.
@@ -147,6 +154,19 @@ key.
 Where the browser provides text detection natively it is used; otherwise a recognition
 engine is downloaded once from our own origin, never a CDN. See
 [architecture.md](architecture.md#technology-choices).
+
+**What it is not.** Reading a random product key off a camera is not a solved problem and
+this does not pretend otherwise. On the WASM engine, measured against rendered labels under
+camera-like conditions, the exact string is the first candidate about 40% of the time and
+somewhere in the list about 50% — up from *never first* and 36% in the list before the band
+and the repeated reads. A random key is the hardest thing to read there is: it carries no
+word the engine can lean on, so every character stands alone.
+
+The design is built around that number rather than in denial of it. The user sees the
+candidates, sees how much the reads agreed, and picks. A feature that quietly produced one
+wrong key would be far worse than one that shows its working. See
+[roadmap.md](roadmap.md#future-extensions-if-the-core-proves-useful) for where the rest has
+to come from.
 
 ## Success criteria
 

@@ -156,21 +156,123 @@ video {
   display: none;
 }
 
-/* The whole frame, letterboxed, rather than the cropped fill used for codes.
-   Capture reads the entire camera frame, and a product key is wide: under
+/* Text mode gives up the full-bleed preview. A product key is wide, and under
    `cover` on a portrait phone both ends of it sit outside the preview, so the
-   user cannot see what they are framing. Letterboxing is the only version where
-   what is on screen is what gets read.
+   user cannot see what they are framing. Instead the preview keeps the frame's
+   full width and shows a slice of its height — sized in main.ts, which owns the
+   geometry because the brackets have to agree with it exactly.
 
-   The corner guide goes with it. It is a hint when aiming at a code; here it
-   would imply the text has to sit inside a box that has nothing to do with what
-   is captured, and the letterbox edges already show the frame. */
-.viewport--text video {
-  object-fit: contain;
+   The screen this frees up goes to the candidate list, which needs it. */
+.viewport--text {
+  flex: 0 0 auto;
 }
 
+.viewport--text video {
+  position: absolute;
+  top: 0;
+  left: 0;
+  object-fit: fill;
+}
+
+/* The preview no longer fills the column, so the panel takes the rest rather
+   than leaving a black void under it. Its own controls stay pinned to the
+   bottom, where a thumb already is. */
+.viewport--text + .panel {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+}
+
+.viewport--text + .panel > .controls:last-child {
+  margin-top: auto;
+}
+
+/* The corner guide is a hint when aiming at a code. The band below is not a
+   hint — it is the boundary of what gets read — so the two must never be on
+   screen together implying two different things. */
 .viewport--text .reticle {
   display: none;
+}
+
+/* --- the capture band --- */
+
+/* Positioned in pixels from main.ts, against the letterboxed video rectangle
+   and from the same constant the crop uses. Nothing outside it is read, so the
+   scrim is honest rather than decorative: the dimmed part is genuinely ignored. */
+.band {
+  position: absolute;
+  display: none;
+  border-radius: 6px;
+  box-shadow: 0 0 0 100vmax rgb(0 0 0 / 55%);
+  pointer-events: none;
+}
+
+.viewport--text .band {
+  display: block;
+}
+
+.band-corner {
+  position: absolute;
+  width: 18px;
+  height: 12px;
+  border: 0 solid var(--accent);
+}
+
+.band-corner.tl {
+  top: -1px;
+  left: -1px;
+  border-top-width: 2px;
+  border-left-width: 2px;
+  border-radius: 5px 0 0 0;
+}
+.band-corner.tr {
+  top: -1px;
+  right: -1px;
+  border-top-width: 2px;
+  border-right-width: 2px;
+  border-radius: 0 5px 0 0;
+}
+.band-corner.bl {
+  bottom: -1px;
+  left: -1px;
+  border-bottom-width: 2px;
+  border-left-width: 2px;
+  border-radius: 0 0 0 5px;
+}
+.band-corner.br {
+  bottom: -1px;
+  right: -1px;
+  border-bottom-width: 2px;
+  border-right-width: 2px;
+  border-radius: 0 0 5px 0;
+}
+
+/* Drawn where the finger landed, so tap-to-focus is visibly doing something
+   even on a device that ignores the request. */
+.focus-ring {
+  position: absolute;
+  width: 68px;
+  height: 68px;
+  margin: -34px 0 0 -34px;
+  border: 2px solid var(--accent);
+  border-radius: 50%;
+  pointer-events: none;
+  animation: focus-ring 700ms ease-out forwards;
+}
+
+@keyframes focus-ring {
+  0% {
+    opacity: 0;
+    transform: scale(1.5);
+  }
+  25% {
+    opacity: 1;
+    transform: scale(1);
+  }
+  100% {
+    opacity: 0;
+    transform: scale(1);
+  }
 }
 
 /* Success is gated on scan_ack, never on local decode — see main.ts. Everything
@@ -279,6 +381,7 @@ video {
   gap: 2px;
   margin: 0 auto 0.9rem;
   padding: 2px;
+  width: 100%;
   max-width: 13rem;
   background: var(--surface);
   border: 1px solid var(--border);
@@ -333,20 +436,22 @@ button.candidate {
   overflow-wrap: anywhere;
 }
 
-/* The engine's own confidence, shown because a transcription is a reading and
-   the user is the one deciding. Never used to filter or reorder — a line the
-   engine doubts is often exactly the awkward product key being looked for. */
-.candidate-confidence {
+/* How many of the reads produced this exact string. The engine's own confidence
+   score is not shown: it reports a wrong line just as brightly as a right one,
+   whereas independent reads landing on the same characters actually means
+   something. Never used to filter — a doubted line is often exactly the awkward
+   product key being looked for. */
+.candidate-agreement {
   font: 0.6875rem/1 var(--mono);
   color: var(--muted-dim);
   font-variant-numeric: tabular-nums;
   flex: none;
 }
 
-/* Amber is the palette's not-ready colour and this is exactly that: a line the
-   engine is unsure of, which measurably is the one it misread. The word beside
-   the number carries it, so the colour is never the only cue. */
-.candidate-confidence.doubtful {
+/* Amber is the palette's not-ready colour, and reads that disagreed are exactly
+   that. The fraction beside it carries the meaning, so colour is never the only
+   cue. Never green — green means delivered. */
+.candidate-agreement.doubtful {
   color: var(--warn);
 }
 

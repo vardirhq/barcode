@@ -82,12 +82,30 @@ are not "later" features; they are features this product should not have.
 
 ## Future extensions, if the core proves useful
 
-**Correcting a transcription** — text capture deliberately ships with no edit step: a
-candidate is sent exactly as read, or not at all. That is the honest default, but it
-means one misread character costs a whole retake. An edit field on the review step would
-fix that, and the design question it raises is worth answering with real usage: an edited
-value is no longer something the camera read, and the receiver should probably say so
-rather than presenting it as a scan.
+**Correcting a transcription** — the clearest remaining win, and the one to do next.
+
+Text capture deliberately ships with no edit step: a candidate is sent exactly as read, or
+not at all. That is the honest default, but with the WASM engine putting the exact string
+first about 40% of the time, it means a retake for what is usually a single wrong
+character — and the diagnosis showed the failures really are that shallow, mostly one
+confused glyph or a stray space. Tapping the wrong character and fixing it would turn a
+coin-flip into a reliable tool, which no amount of further preprocessing will do: a
+whitelist, the full-precision language model, greyscale normalisation, local thresholding
+and multi-frame voting were all measured and none of them changed a single result.
+
+The design question worth answering with real usage first: an edited value is no longer
+something the camera read, and the receiver should probably say so rather than presenting
+it as a scan.
+
+**Text capture on the native path** — everything above is measured against the WASM engine,
+because that is what a headless browser exposes. Android's `TextDetector` is ML Kit and is
+expected to be substantially better on exactly this workload, so the numbers on the primary
+target are probably better than the ones documented. Worth confirming on real hardware
+before investing further in the WASM path.
+
+**Zoom** — where the track reports a `zoom` capability, backing off and zooming in fills the
+band with a line of text without getting so close that autofocus gives up. Cheap to add,
+and it addresses the same problem tap-to-focus does from the other side.
 
 **Multi-line capture** — grab several fields at once and send them as labelled values in
 the browser (Serial, Product key, …). Text capture already recognises every line on a

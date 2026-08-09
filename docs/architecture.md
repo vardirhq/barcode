@@ -118,6 +118,52 @@ the same reason and more of it. A phone that has native `TextDetector` never fet
 a phone that does not fetches it only when the user first chooses text capture, and a
 technician who only scans barcodes never pays for it at all.
 
+## Getting a readable frame
+
+Barcode decoding is forgiving: ZXing reads a soft 640-pixel frame, so the first version of
+the camera asked for 720p and took whatever focus the device happened to be in. Reading
+printed text is not forgiving — a product key that is slightly out of focus is not a
+harder read, it is a *different string* — and no processing downstream recovers it.
+
+`camera.ts` therefore owns three things the barcode path never needed:
+
+- **Continuous autofocus, asked for explicitly** at open rather than trusting the device
+  default. Some Android devices leave the lens wherever the last app parked it, which for
+  a label held 15 cm away is a permanently soft picture with nothing on screen saying so.
+- **Tap to focus**, in both modes. Continuous AF hunts on a flat label with little
+  contrast; naming the point ends the hunt.
+- **More pixels when they matter.** The preview opens at 1080p and text capture raises it
+  to the sharpest mode the device offers, up to 2560 wide, because the band it reads is a
+  seventh of the frame height and every pixel in it is a pixel of glyph.
+
+Every control degrades to a no-op. `advanced` constraints are advisory by spec, unsupported
+keys are dropped rather than raising, and a device offering none of them still scans.
+
+### Why text capture reads the same band three times
+
+Measured against rendered labels under camera-like conditions — soft focus, glare, a
+couple of degrees of tilt, sensor noise, six strings across six conditions — one read of
+the whole frame put the exact string somewhere in the list 36% of the time and *never*
+first. Band plus three scales puts it first 39% of the time and in the list 50%, for about
+a second of work. Two changes carried all of that, and neither is a better engine:
+
+1. **Read a band, not the frame.** Cropping to the line the user aimed at and scaling it up
+   turns a 40-pixel glyph into a 120-pixel one.
+2. **Read it at several scales and compare.** Rescaling perturbs the engine enough that its
+   mistakes stop lining up, so a string three scales agree on is almost certainly right.
+
+Two things that sound obvious were measured and dropped: re-reading consecutive *camera
+frames* rather than rescaling one (a steady phone on a static label produces near-identical
+frames, and the engine repeats its errors exactly — accuracy went **down**), and greyscale
+normalisation with local thresholding, which helped nothing and made glare worse. Tesseract
+does its own binarisation and does it better. A character whitelist and the 11 MB
+full-precision language model were also measured: neither changed a single result.
+
+The most common failure was not a misread character at all — it was a space appearing
+beside a hyphen with every character correct. So ranking counts reads that differ only in
+whitespace as agreeing on the whitespace-free form. That is a ranking rule, not a rewrite:
+both forms stay in the list, and the user picks the one they can see is right.
+
 ### The OCR assets
 
 The WASM engine is staged into `packages/web/public/ocr/` by

@@ -5,11 +5,12 @@ import {
   type ConnectionStatus,
   type ServerMessage,
 } from "@barcode/protocol";
+import { openCamera, type Camera } from "./camera.js";
 import { recognise } from "./content.js";
 import { createDecoder, type Decoder } from "./decoder.js";
 import {
+  CAPTURE_BAND,
   createTextReader,
-  LOW_CONFIDENCE,
   textReaderIsNative,
   type TextCandidate,
   type TextReader,
@@ -49,7 +50,7 @@ let message = "";
 let connection: ConnectionStatus = "connecting";
 let client: RelayClient | null = null;
 let decoder: Decoder | null = null;
-let stream: MediaStream | null = null;
+let camera: Camera | null = null;
 let video: HTMLVideoElement | null = null;
 let scanTimer: number | null = null;
 /** Bumped whenever the decode loop stops, so an in-flight frame cannot outlive it. */
@@ -110,7 +111,7 @@ async function start(): Promise<void> {
   render();
 
   try {
-    await startCamera();
+    camera = await openCamera();
   } catch {
     phase = "error";
     message = "Camera access is required to scan. Allow it and reload.";
@@ -128,17 +129,6 @@ async function start(): Promise<void> {
   }
 
   connectRelay(params.sessionId, params.pairToken);
-}
-
-async function startCamera(): Promise<void> {
-  stream = await navigator.mediaDevices.getUserMedia({
-    video: {
-      facingMode: { ideal: "environment" },
-      width: { ideal: 1280 },
-      height: { ideal: 720 },
-    },
-    audio: false,
-  });
 }
 
 function connectRelay(sessionId: string, pairToken: string): void {
@@ -258,8 +248,8 @@ function stopScanning(): void {
   stopScanLoop();
   reader?.destroy();
   reader = null;
-  for (const track of stream?.getTracks() ?? []) track.stop();
-  stream = null;
+  camera?.stop();
+  camera = null;
 }
 
 function onDecoded(value: string, format: string): void {
@@ -348,8 +338,15 @@ function setMode(next: Mode): void {
   lastSentValue = null;
 
   stopScanLoop();
-  if (mode === "code") beginScanLoop();
-  else void ensureReader();
+  if (mode === "code") {
+    beginScanLoop();
+  } else {
+    // Reading a sixth of the frame height means every pixel in that strip is a
+    // pixel of glyph, so it is worth the frame rate to ask for more of them.
+    void camera?.raiseResolution();
+    void camera?.focusContinuously();
+    void ensureReader();
+  }
 
   renderPanel();
   updateViewport();
@@ -386,28 +383,52 @@ async function ensureReader(): Promise<void> {
   }
 }
 
+/**
+ * Cut the capture band out of the live frame, at full stream resolution.
+ *
+ * The rectangle here and the one drawn over the preview are both derived from
+ * `CAPTURE_BAND`, and the preview is letterboxed so the frame is shown whole.
+ * That is what lets the UI promise that what is inside the brackets is what gets
+ * read — if these two ever drift apart, the phone is lying about what it saw.
+ */
+function cropBand(source: HTMLVideoElement): HTMLCanvasElement | null {
+  const width = source.videoWidth;
+  const height = source.videoHeight;
+  if (width === 0 || height === 0) return null;
+
+  const sw = Math.round(width * CAPTURE_BAND.w);
+  const sh = Math.round(height * CAPTURE_BAND.h);
+  if (sw === 0 || sh === 0) return null;
+
+  // A local: read once, never uploaded, dropped when the capture returns.
+  // Recognition runs entirely on the device.
+  const canvas = document.createElement("canvas");
+  canvas.width = sw;
+  canvas.height = sh;
+  canvas
+    .getContext("2d")
+    ?.drawImage(
+      source,
+      Math.round(width * CAPTURE_BAND.x),
+      Math.round(height * CAPTURE_BAND.y),
+      sw,
+      sh,
+      0,
+      0,
+      sw,
+      sh,
+    );
+  return canvas;
+}
+
 async function capture(): Promise<void> {
   if (!reader || !video || reading) return;
 
-  const width = video.videoWidth;
-  const height = video.videoHeight;
-  if (width === 0 || height === 0) return;
-
-  // Full sensor resolution, no downscaling. The barcode path shrinks frames
-  // because ZXing reads a small one just as well; text recognition is the
-  // opposite — resolution is most of the accuracy.
-  //
-  // The canvas is a local: it is read once, never uploaded, and dropped when
-  // this call returns. Recognition runs entirely on the device.
-  const canvas = document.createElement("canvas");
-  canvas.width = width;
-  canvas.height = height;
-  canvas.getContext("2d")?.drawImage(video, 0, 0, width, height);
+  const band = cropBand(video);
+  if (!band) return;
 
   // Freeze the preview on the captured frame, so what the engine read and what
-  // the user is looking at are the same picture. Text mode letterboxes the
-  // preview rather than cropping it precisely so that this holds — see
-  // `.viewport--text video` in style.css.
+  // the user is looking at are the same picture.
   video.pause();
 
   candidates = null;
@@ -417,7 +438,7 @@ async function capture(): Promise<void> {
 
   let found: TextCandidate[] = [];
   try {
-    found = await reader.read(canvas);
+    found = await reader.read(band);
   } catch {
     found = [];
   }
@@ -465,17 +486,37 @@ function flashHit(): void {
 }
 
 async function toggleTorch(): Promise<void> {
-  const track = stream?.getVideoTracks()[0];
-  if (!track) return;
-  try {
-    torchOn = !torchOn;
-    await track.applyConstraints({
-      advanced: [{ torch: torchOn } as MediaTrackConstraintSet],
-    });
-  } catch {
-    torchOn = false;
-  }
-  renderResult();
+  if (!camera) return;
+  const wanted = !torchOn;
+  torchOn = (await camera.setTorch(wanted)) ? wanted : false;
+  renderPanel();
+}
+
+/**
+ * Tap the preview to focus there.
+ *
+ * Continuous autofocus hunts on a flat label with little contrast, and on a
+ * product key the difference between focused and nearly-focused is the
+ * difference between the right string and a wrong one. Naming the point ends the
+ * hunt. The ring is drawn where the finger went so the tap is visibly doing
+ * something even on devices that ignore the request.
+ */
+async function focusTap(event: PointerEvent): Promise<void> {
+  const viewport = root!.querySelector<HTMLElement>(".viewport");
+  if (!viewport || !camera) return;
+
+  const box = viewport.getBoundingClientRect();
+  const x = (event.clientX - box.left) / box.width;
+  const y = (event.clientY - box.top) / box.height;
+  if (x < 0 || x > 1 || y < 0 || y > 1) return;
+
+  const ring = el("div", { class: "focus-ring" });
+  ring.style.left = `${event.clientX - box.left}px`;
+  ring.style.top = `${event.clientY - box.top}px`;
+  viewport.append(ring);
+  window.setTimeout(() => ring.remove(), 700);
+
+  await camera.focusAt(x, y);
 }
 
 /* ------------------------------------------------------------------ */
@@ -509,6 +550,70 @@ function updateBar(override?: string): void {
 function updateViewport(): void {
   const viewport = root!.querySelector<HTMLElement>(".viewport");
   viewport?.classList.toggle("viewport--text", mode === "text");
+  updateBandGeometry();
+}
+
+/**
+ * How much of the frame's height text mode puts on screen.
+ *
+ * Not the whole frame. A landscape camera frame shown whole inside a portrait
+ * viewport is a thin strip with black above and below it, and the band inside
+ * that strip ends up too small to judge focus by — which is the one thing the
+ * preview is for here. Showing the middle half doubles it and still leaves
+ * generous room above and below the band for aiming.
+ */
+const TEXT_VIEW_FRACTION = 0.5;
+
+/**
+ * Size the text-mode preview and lay the brackets over exactly the pixels the
+ * capture will crop.
+ *
+ * The full width is always visible — a product key is wide, and under the
+ * full-bleed `cover` used for codes both ends of it sit outside the preview. So
+ * the viewport takes the frame's width and a slice of its height, and the band
+ * is placed within that slice.
+ *
+ * The drawn rectangle and the cropped one both come from `CAPTURE_BAND`. If they
+ * ever drift apart the phone is lying about what it read, so this deliberately
+ * derives one from the other rather than repeating the numbers in CSS.
+ *
+ * Geometry depends only on the viewport's *width*, never its height, so the
+ * panel growing a candidate list underneath cannot move the brackets.
+ */
+function updateBandGeometry(): void {
+  const viewport = root!.querySelector<HTMLElement>(".viewport");
+  const band = root!.querySelector<HTMLElement>(".band");
+  if (!viewport || !band || !video) return;
+
+  if (mode !== "text") {
+    viewport.style.removeProperty("height");
+    video.style.removeProperty("height");
+    video.style.removeProperty("top");
+    return;
+  }
+
+  const frameWidth = video.videoWidth;
+  const frameHeight = video.videoHeight;
+  const width = viewport.clientWidth;
+  if (frameWidth === 0 || frameHeight === 0 || width === 0) return;
+
+  // The preview renders at full width and its natural shape; the viewport shows
+  // a centred slice of it.
+  const renderedHeight = (width * frameHeight) / frameWidth;
+  const visibleHeight = renderedHeight * TEXT_VIEW_FRACTION;
+
+  viewport.style.height = `${visibleHeight}px`;
+  video.style.height = `${renderedHeight}px`;
+  video.style.top = `${-(renderedHeight - visibleHeight) / 2}px`;
+
+  // Frame fraction where the visible slice starts, so band coordinates can be
+  // rebased from the whole frame onto the part of it that is on screen.
+  const firstVisible = (1 - TEXT_VIEW_FRACTION) / 2;
+
+  band.style.left = `${CAPTURE_BAND.x * 100}%`;
+  band.style.width = `${CAPTURE_BAND.w * 100}%`;
+  band.style.top = `${((CAPTURE_BAND.y - firstVisible) / TEXT_VIEW_FRACTION) * 100}%`;
+  band.style.height = `${(CAPTURE_BAND.h / TEXT_VIEW_FRACTION) * 100}%`;
 }
 
 function readerStatusText(): string {
@@ -677,8 +782,15 @@ function render(): void {
     attrs: { playsinline: "", autoplay: "", muted: "" },
   }) as HTMLVideoElement;
   video.muted = true;
-  if (stream) video.srcObject = stream;
+  if (camera) video.srcObject = camera.stream;
   void video.play().catch(() => undefined);
+
+  // The band has to be re-measured whenever the displayed frame changes shape:
+  // when the stream first arrives, and when text mode raises the resolution.
+  // Rotation is handled by the window listener in init(), which outlives this
+  // element — registering it here would add one per render.
+  video.addEventListener("loadedmetadata", updateBandGeometry);
+  video.addEventListener("resize", updateBandGeometry);
 
   root!.append(
     el("div", { class: "bar" }, [
@@ -687,19 +799,31 @@ function render(): void {
       el("span", { class: "spacer" }),
       el("span", { class: "count" }),
     ]),
-    el("div", { class: "viewport" }, [
-      video,
-      el("div", { class: "reticle", attrs: { "aria-hidden": "true" } }, [
-        el("span", { class: "corner tl" }),
-        el("span", { class: "corner tr" }),
-        el("span", { class: "corner bl" }),
-        el("span", { class: "corner br" }),
-        el("span", { class: "sweep" }),
-      ]),
-      el("div", { class: "flash" }),
-      // Decoration on a state the panel below also states in words.
-      el("div", { class: "check", attrs: { "aria-hidden": "true" }, text: "✓" }),
-    ]),
+    el(
+      "div",
+      { class: "viewport", on: { pointerdown: (e) => void focusTap(e as PointerEvent) } },
+      [
+        video,
+        el("div", { class: "reticle", attrs: { "aria-hidden": "true" } }, [
+          el("span", { class: "corner tl" }),
+          el("span", { class: "corner tr" }),
+          el("span", { class: "corner bl" }),
+          el("span", { class: "corner br" }),
+          el("span", { class: "sweep" }),
+        ]),
+        // The region text capture reads. Shown only in text mode, where it is a
+        // boundary rather than a hint: what falls outside it is not read.
+        el("div", { class: "band", attrs: { "aria-hidden": "true" } }, [
+          el("span", { class: "band-corner tl" }),
+          el("span", { class: "band-corner tr" }),
+          el("span", { class: "band-corner bl" }),
+          el("span", { class: "band-corner br" }),
+        ]),
+        el("div", { class: "flash" }),
+        // Decoration on a state the panel below also states in words.
+        el("div", { class: "check", attrs: { "aria-hidden": "true" }, text: "✓" }),
+      ],
+    ),
     el("div", { class: "panel" }),
   );
 
@@ -815,7 +939,7 @@ function textSection(): (Node | null)[] {
 
   if (candidates === null) {
     return [
-      el("p", { text: "Fill the frame with the printed text, then capture" }),
+      el("p", { text: "Fit one line inside the brackets, then capture" }),
       result,
       el("div", { class: "controls" }, [
         el("button", {
@@ -848,20 +972,17 @@ function textSection(): (Node | null)[] {
     ];
   }
 
-  // A frame the engine could not read at all still produces lines — it returns
-  // fragments of noise rather than nothing. Left alone they sit under "tap the
-  // value to send" as if one of them were the answer, so when not a single line
-  // came back with any confidence, say what actually happened.
-  const allDoubtful = candidates.every(
-    (candidate) => candidate.confidence !== null && candidate.confidence < LOW_CONFIDENCE,
-  );
+  // Nothing the engine read survived being read again at a different scale, so
+  // there is no agreement to rank on and the list is guesswork. Say that rather
+  // than letting noise sit under "tap the value to send" as if it were an answer.
+  const noAgreement = candidates.every((candidate) => candidate.matched < 2);
 
   return [
     result,
-    allDoubtful
+    noAgreement
       ? el("p", {
           class: "warn",
-          text: "Nothing read clearly. Move closer, hold steady, or turn the light on.",
+          text: "Nothing read consistently. Fill the brackets with the line, tap to focus, and capture again.",
         })
       : null,
     // The tap is the confirmation, so the label has to say what it commits to.
@@ -870,8 +991,7 @@ function textSection(): (Node | null)[] {
       "div",
       { class: "candidates" },
       candidates.map((candidate) => {
-        const doubtful =
-          candidate.confidence !== null && candidate.confidence < LOW_CONFIDENCE;
+        const unanimous = candidate.matched === candidate.of;
         return el(
           "button",
           { class: "candidate", on: { click: () => pickCandidate(candidate.value) } },
@@ -879,18 +999,14 @@ function textSection(): (Node | null)[] {
             // textContent, like everything else here. Read off a camera or not,
             // this string is never parsed as markup.
             el("span", { class: "candidate-value", text: candidate.value }),
-            candidate.confidence === null
-              ? null
-              : el("span", {
-                  // Amber and a word, not a quiet number: the lines the engine
-                  // doubts really are the ones it gets wrong, and a technician
-                  // reading a key back at a counter will not weigh "56%" on its
-                  // own. Never green — that is reserved for a delivered scan.
-                  class: doubtful ? "candidate-confidence doubtful" : "candidate-confidence",
-                  text: doubtful
-                    ? `${Math.round(candidate.confidence)}% · check`
-                    : `${Math.round(candidate.confidence)}%`,
-                }),
+            el("span", {
+              // How many independent reads produced this exact string. It is a
+              // far better guide than the engine's own confidence score, which
+              // it reports just as brightly for a line it got wrong. Amber when
+              // the reads disagreed; never green, which means delivered.
+              class: unanimous ? "candidate-agreement" : "candidate-agreement doubtful",
+              text: `${candidate.matched}/${candidate.of}`,
+            }),
           ],
         );
       }),
@@ -934,6 +1050,8 @@ export function init(): void {
     client?.stop();
     stopScanning();
   });
+
+  window.addEventListener("resize", updateBandGeometry);
 
   void start();
 }
